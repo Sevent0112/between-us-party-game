@@ -76,6 +76,7 @@ const state = {
   game: null,
   question: null,
   ready: null,
+  readyDemoTimer: null,
   pendingChoice: null,
   quizPicks: { a: null, b: null },
   oddPicks: { a: null, b: null },
@@ -498,13 +499,11 @@ function handleServerMessage(message) {
       state.game = null;
       state.question = null;
       state.ready = null;
+      stopReadyDemo();
       stopAnimation();
       renderLobby();
     } else if (message.status === "ready") {
       state.editingName = false;
-      if (state.ready?.round === message.round) {
-        renderReadyScreen();
-      }
     } else if (message.status === "playing") {
       state.editingName = false;
     } else if (message.status === "question" && state.question) {
@@ -532,6 +531,7 @@ function handleServerMessage(message) {
     }
     if (state.room) {
       state.room.round = message.round;
+      state.room.status = "ready";
     }
     state.game = null;
     state.question = null;
@@ -1502,11 +1502,308 @@ function renderLobby() {
   }
 }
 
+function demoDice(value, variant = "") {
+  const pips =
+    value && DICE_PIPS[value]
+      ? DICE_PIPS[value]
+          .map((position) => `<i class="pip-${position}"></i>`)
+          .join("")
+      : "<b>?</b>";
+  return `<span class="demo-die ${variant}">${pips}</span>`;
+}
+
+function demoKey(key, pressed = false) {
+  return `<span class="demo-key ${pressed ? "is-pressed" : ""}">${key}</span>`;
+}
+
+function demoHand(symbol, win = false) {
+  return `<span class="demo-hand ${win ? "is-win" : ""}">${symbol}</span>`;
+}
+
+function demoMoleGrid(hole = -1, hit = false) {
+  return `<div class="demo-moles">${Array.from(
+    { length: 9 },
+    (_, index) =>
+      `<span class="demo-mole ${index === hole ? "has-mole" : ""} ${index === hole && hit ? "is-hit" : ""}">${index === hole ? "🐹" : ""}</span>`,
+  ).join("")}</div>`;
+}
+
+function demoTicBoard(marks = {}, win = []) {
+  return `<div class="demo-tic">${Array.from({ length: 9 }, (_, index) => {
+    const mark = marks[index] || "";
+    return `<span class="${mark ? `mark-${mark.toLowerCase()}` : ""} ${win.includes(index) ? "is-win" : ""}">${mark}</span>`;
+  }).join("")}</div>`;
+}
+
+function demoGomokuBoard(black = [], white = [], win = []) {
+  return `<div class="demo-gomoku">${Array.from({ length: 49 }, (_, index) => {
+    const stone = black.includes(index)
+      ? "a"
+      : white.includes(index)
+        ? "b"
+        : "";
+    return `<span class="${win.includes(index) ? "is-win" : ""}">${stone ? `<i class="stone-${stone}"></i>` : ""}</span>`;
+  }).join("")}</div>`;
+}
+
+function demoOddGrid(oddIndex, mode = "") {
+  return `<div class="demo-odd">${Array.from(
+    { length: 25 },
+    (_, index) =>
+      `<span class="${index === oddIndex ? `is-odd ${mode}` : ""}">${index === oddIndex ? "◉" : "●"}</span>`,
+  ).join("")}</div>`;
+}
+
+function demoCards(cards, total, bust = false) {
+  return `
+    <div class="demo-bj">
+      <div class="demo-cards">${cards
+        .map(
+          ([rank, suit]) =>
+            `<span class="playing-card ${suit === "♥" || suit === "♦" ? "is-red" : ""}"><b>${rank}</b><i>${suit}</i></span>`,
+        )
+        .join("")}</div>
+      <div class="demo-total ${bust ? "is-bust" : ""}">${total}</div>
+    </div>
+  `;
+}
+
+function demoMemoryLights(lit = [], pips = 0) {
+  return `
+    <div class="demo-memory">
+      <div class="demo-memory-lights">${MEMORY_LIGHTS.map(
+        (light, index) =>
+          `<span class="demo-light tone-${light.tone} ${lit.includes(index) ? "is-lit" : ""}">${light.glyph}</span>`,
+      ).join("")}</div>
+      <div class="demo-memory-pips">${Array.from(
+        { length: 4 },
+        (_, index) => `<i class="${index < pips ? "is-lit" : ""}"></i>`,
+      ).join("")}</div>
+    </div>
+  `;
+}
+
+function readyDemoFrames(type) {
+  switch (type) {
+    case "reaction":
+      return [
+        { html: '<div class="demo-signal">等待…</div>', caption: "先盯住中间的信号灯" },
+        { html: '<div class="demo-signal is-live">现在！</div>', caption: "信号亮起后立刻按自己的按键" },
+        {
+          html: `<div class="demo-row">${demoKey("A")}<span class="demo-arrow">⚡</span>${demoKey("L", true)}</div>`,
+          caption: "抢跑会直接判负；更快按下的人获胜",
+        },
+      ];
+    case "tap":
+      return [
+        {
+          html: `<div class="demo-row">${demoKey("L", true)}<span class="demo-tap-count">3</span></div>`,
+          caption: "倒计时结束后开始计分",
+        },
+        {
+          html: `<div class="demo-row">${demoKey("L")}<span class="demo-tap-count">18</span></div>`,
+          caption: "6 秒内连续敲击，两边次数实时同步",
+        },
+        {
+          html: `<div class="demo-row">${demoKey("L", true)}<span class="demo-tap-count">42</span></div>`,
+          caption: "次数多的人获胜；同分则先敲第一下的人胜",
+        },
+      ];
+    case "precision":
+      return [
+        {
+          html: '<div class="demo-precision"><div class="demo-track"><span class="demo-track-zone"></span><span class="demo-marker pos-18"></span></div><span class="demo-badge">指针前进中…</span></div>',
+          caption: "指针从起点向终点移动，每人只有一次机会",
+        },
+        {
+          html: '<div class="demo-precision"><div class="demo-track"><span class="demo-track-zone"></span><span class="demo-marker pos-50"></span></div><span class="demo-badge is-good">停！正中心</span></div>',
+          caption: "觉得最接近金色中心时，按自己的按键或点击操作区",
+        },
+        {
+          html: '<div class="demo-precision"><div class="demo-track"><span class="demo-track-zone"></span><span class="demo-marker pos-72"></span></div><span class="demo-badge">偏了一点</span></div>',
+          caption: "离中心更近的人获胜；距离相同则先锁定者胜",
+        },
+      ];
+    case "dice":
+      return [
+        {
+          html: `<div class="demo-row">${demoDice(2, "is-a is-tumbling")}</div>`,
+          caption: "按自己的按键或点击色子，色子会滚动约 0.8 秒",
+        },
+        {
+          html: `<div class="demo-row">${demoDice(4, "is-a")}</div>`,
+          caption: "服务器随机摇出 1–6 点，双方各摇一次",
+        },
+        {
+          html: `<div class="demo-row">${demoDice(5, "is-a is-win")}<span class="demo-vs">VS</span>${demoDice(3, "is-b")}</div>`,
+          caption: "5 : 3 · 点数大的一方获胜",
+        },
+        {
+          html: `<div class="demo-row">${demoDice(4, "is-a")}<span class="demo-vs">VS</span>${demoDice(4, "is-b")}</div>`,
+          caption: "平局会自动重摇，直到分出大小",
+        },
+      ];
+    case "rps":
+      return [
+        {
+          html: `<div class="demo-row">${demoHand("?")}<span class="demo-vs">VS</span>${demoHand("?")}</div>`,
+          caption: "从石头、剪刀、布中选一个，双方锁定后才亮出",
+        },
+        {
+          html: `<div class="demo-row">${demoHand("✊", true)}<span class="demo-vs">VS</span>${demoHand("✌")}</div>`,
+          caption: "石头胜剪刀",
+        },
+        {
+          html: `<div class="demo-row">${demoHand("✌", true)}<span class="demo-vs">VS</span>${demoHand("✋")}</div>`,
+          caption: "剪刀胜布",
+        },
+        {
+          html: `<div class="demo-row">${demoHand("✋", true)}<span class="demo-vs">VS</span>${demoHand("✊")}</div>`,
+          caption: "布胜石头；平局会自动重新出招",
+        },
+      ];
+    case "quiz": {
+      const options = [54, 56, 63, 48];
+      const frame = (selected, caption) => ({
+        html: `<div class="demo-quiz"><div class="demo-question">7 × 8 = ?</div><div class="demo-options">${options
+          .map(
+            (value, index) =>
+              `<span class="demo-option ${index === selected ? (index === 1 ? "is-correct" : "is-wrong") : ""}">${value}</span>`,
+          )
+          .join("")}</div></div>`,
+        caption,
+      });
+      return [
+        frame(-1, "同一道题，从 4 个选项里抢答"),
+        frame(1, "先选对的人直接赢下本局"),
+        frame(0, "选错会失去这道题的机会，双方都错就换下一题"),
+      ];
+    }
+    case "coin":
+      return [
+        {
+          html: '<div class="demo-coins"><div class="demo-coin is-flipping">?</div><span class="demo-badge">你猜：正面 · 对方猜：反面</span></div>',
+          caption: "各自猜正面或反面，双方猜好后由服务器抛出硬币",
+        },
+        {
+          html: '<div class="demo-coins"><div class="demo-coin">正</div><span class="demo-badge is-good">正面！猜中的人获胜</span></div>',
+          caption: "硬币落在正面，猜中的人获胜",
+        },
+        {
+          html: '<div class="demo-coins"><div class="demo-coin is-tails">反</div><span class="demo-badge">两人都猜了正面</span></div>',
+          caption: "猜成一样的会自动重新抛，直到分出胜负",
+        },
+      ];
+    case "memory":
+      return [
+        {
+          html: demoMemoryLights([1]),
+          caption: "四盏灯会按顺序闪烁 4–5 步，注意看和听",
+        },
+        {
+          html: demoMemoryLights([1, 3]),
+          caption: "记住整段顺序",
+        },
+        {
+          html: demoMemoryLights([], 2),
+          caption: "熄灭后按相同顺序复现，按错从头再来；先完成者胜",
+        },
+      ];
+    case "odd":
+      return [
+        { html: demoOddGrid(12), caption: "5×5 图案里只有一个符号和其他不一样" },
+        { html: demoOddGrid(12), caption: "抢先点击不一样的那个，每张先点对得 1 分" },
+        { html: demoOddGrid(8, "is-correct"), caption: "点错会被冻结；三局两胜，先拿 2 分获胜" },
+      ];
+    case "blackjack":
+      return [
+        {
+          html: demoCards([["A", "♥"], ["K", "♠"]], "21 点 · 刚刚好"),
+          caption: "让手牌尽量接近 21 点，超过就爆牌",
+        },
+        {
+          html: demoCards([["10", "♣"], ["8", "♦"], ["5", "♠"]], "23 点 · 爆牌", true),
+          caption: "超过 21 点立即爆牌",
+        },
+        {
+          html: demoCards([["10", "♠"], ["9", "♥"]], "19 点 · 赢过 17 点"),
+          caption: "要牌或停牌，双方结束后点数大的人获胜",
+        },
+      ];
+    case "mole":
+      return [
+        { html: demoMoleGrid(1), caption: "开局约 2 秒倒计时，随后 8 秒内随机出洞" },
+        { html: demoMoleGrid(5), caption: "地鼠每次停留约 0.95 秒，看准就点自己的洞口" },
+        { html: demoMoleGrid(8, true), caption: "同一只地鼠每人都能得 1 分，命中更多者获胜" },
+      ];
+    case "tictactoe":
+      return [
+        {
+          html: demoTicBoard({ 0: "X", 4: "O", 1: "X" }),
+          caption: "轮流落子，随机决定谁先手",
+        },
+        {
+          html: demoTicBoard({ 0: "X", 4: "O", 1: "X", 3: "O", 2: "X" }, [0, 1, 2]),
+          caption: "先把自己的三个棋子连成横、竖或斜线的人获胜",
+        },
+      ];
+    case "gomoku":
+      return [
+        {
+          html: demoGomokuBoard([17, 18, 19], [10, 11]),
+          caption: "在 11×11 棋盘上轮流落子，黑子先手",
+        },
+        {
+          html: demoGomokuBoard(
+            [17, 18, 19, 20, 21],
+            [10, 11, 12, 13],
+            [17, 18, 19, 20, 21],
+          ),
+          caption: "先在横、竖或斜线连成五子的人获胜",
+        },
+      ];
+    default:
+      return [{ html: '<span class="demo-badge">准备开始</span>', caption: "双方准备后开始本局" }];
+  }
+}
+
+function stopReadyDemo() {
+  if (state.readyDemoTimer) {
+    window.clearInterval(state.readyDemoTimer);
+    state.readyDemoTimer = null;
+  }
+}
+
+function startReadyDemo(mode) {
+  stopReadyDemo();
+  const frames = readyDemoFrames(mode.type);
+  const stage = miniGame.querySelector("#readyDemoStage");
+  const caption = miniGame.querySelector("#readyDemoCaption");
+  if (!stage || !caption || !frames.length) {
+    return;
+  }
+  let index = 0;
+  const paint = () => {
+    const frame = frames[index % frames.length];
+    stage.innerHTML = `<div class="demo-scene">${frame.html}</div>`;
+    stage.classList.remove("is-switching");
+    void stage.offsetWidth;
+    stage.classList.add("is-switching");
+    caption.textContent = frame.caption;
+    index += 1;
+  };
+  paint();
+  if (frames.length > 1) {
+    state.readyDemoTimer = window.setInterval(paint, 1050);
+  }
+}
+
 function renderReadyScreen() {
   const readyState = state.ready;
   if (!readyState || !state.room) {
     return;
   }
+  stopReadyDemo();
   const both = readyState.ready.a && readyState.ready.b;
   const mine = Boolean(readyState.ready[state.you]);
   const other = opponentOf(state.you);
@@ -1535,17 +1832,30 @@ function renderReadyScreen() {
     : `
       <div class="mode-heading">
         <div class="mode-titleblock">
-          <div class="mode-tagline">ROUND ${String(readyState.round).padStart(2, "0")} · READY CHECK</div>
-          <h2>准备阶段</h2>
-          <p class="mode-description">正在读取本局玩法与规则…</p>
+          <div class="mode-tagline">ROUND ${String(readyState.round).padStart(2, "0")} · READY</div>
+          <h2>准备</h2>
+          <p class="mode-description">正在读取本局玩法…</p>
         </div>
       </div>
     `;
+  const copy = both
+    ? "双方都准备好了，马上开始本局"
+    : mine
+      ? `等待 ${escapeHTML(playerName(other))} 点击准备`
+      : "看完玩法演示、读完上方规则后点击准备，双方都准备后立即开始";
   miniGame.innerHTML = `
     <div class="mode-frame ready-frame">
       ${heading}
       <div class="playfield ready-playfield">
         <div class="ready-field">
+          <div class="ready-demo">
+            <div class="ready-demo-head">
+              <span>玩法演示 · DEMO</span>
+              <span>循环播放</span>
+            </div>
+            <div class="ready-demo-stage" id="readyDemoStage"></div>
+            <div class="ready-demo-caption" id="readyDemoCaption"></div>
+          </div>
           <button
             type="button"
             class="primary-button ready-button ${mine ? "is-waiting" : ""}"
@@ -1557,13 +1867,7 @@ function renderReadyScreen() {
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h13M13 6l6 6-6 6"/></svg>
           </button>
           <div class="field-status ready-footnote">
-            ${
-              both
-                ? "双方都准备好了，游戏马上开始"
-                : mine
-                  ? `等待 ${escapeHTML(playerName(other))} 点击准备`
-                  : "读完上方规则后点击准备，两个人都准备后立即开始"
-            }
+            ${copy}
             <span>${
               mode
                 ? `本局玩法：${escapeHTML(mode.title)} · 双方都准备后立即开始`
@@ -1580,6 +1884,9 @@ function renderReadyScreen() {
     </div>
   `;
   setMiniGameActions(null, null);
+  if (mode) {
+    startReadyDemo(mode);
+  }
 }
 
 function markReadyFromUi() {
@@ -1677,6 +1984,7 @@ function beginRound(message) {
   state.room.round = message.round;
   syncClock(message);
   updateRoomHeader();
+  stopReadyDemo();
   stopAnimation();
   stopDiceRoller();
   if (message.type === "round_start") {
@@ -4265,6 +4573,7 @@ quitButton.addEventListener("click", () => {
   state.blackjack = null;
   state.voicePresence = { a: false, b: false };
   state.editingName = false;
+  stopReadyDemo();
   stopAnimation();
   stopDiceRoller();
   miniGame.innerHTML = "";
