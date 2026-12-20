@@ -50,13 +50,6 @@ const MODES = {
     description: "倒计时结束后，在 6 秒内尽可能多地敲击。两边实时计数。",
     duration: "6 秒决战",
   },
-  color: {
-    type: "color",
-    tag: "注意力 · FOCUS",
-    title: "情绪色卡",
-    description: "跟着双方同时看到的颜色提示，抢按正确按键。一共 8 张。",
-    duration: "8 次抢答",
-  },
   precision: {
     type: "precision",
     tag: "时机 · TIMING",
@@ -493,20 +486,11 @@ function serializeGame(room) {
       counts: game.counts,
     };
   }
-  if (game.type === "color") {
-    return {
-      type: game.type,
-      index: game.index,
-      target: game.target,
-      sprintWins: game.sprintWins,
-      locked: game.locked,
-      resolved: game.resolved,
-    };
-  }
   if (game.type === "dice") {
     return {
       type: game.type,
       rolls: game.rolls,
+      rolling: game.rolling,
       resolving: game.resolving,
       tieRounds: game.tieRounds,
     };
@@ -732,16 +716,6 @@ function startRound(room) {
       firstTapAt: { a: null, b: null },
       lastTapAt: { a: 0, b: 0 },
     };
-  } else if (type === "color") {
-    room.game = {
-      type,
-      index: 0,
-      target: null,
-      sprintWins: { a: 0, b: 0 },
-      locked: { a: false, b: false },
-      resolved: false,
-      lastSprintWinner: null,
-    };
   } else if (type === "precision") {
     room.game = {
       type,
@@ -755,6 +729,8 @@ function startRound(room) {
     room.game = {
       type,
       rolls: { a: null, b: null },
+      rolling: { a: false, b: false },
+      pending: { a: null, b: null },
       resolving: false,
       tieRounds: 0,
     };
@@ -891,8 +867,6 @@ function startRound(room) {
       },
       3000,
     );
-  } else if (type === "color") {
-    scheduleRoom(room, () => beginColorCard(room), 650);
   } else if (type === "precision") {
     scheduleRoom(
       room,
@@ -984,63 +958,6 @@ function finishTap(room) {
   finishRound(room, winner, detail);
 }
 
-function beginColorCard(room) {
-  if (room.phase !== "playing" || room.game?.type !== "color") {
-    return;
-  }
-  if (room.game.index >= 8) {
-    finishColor(room);
-    return;
-  }
-
-  room.game.index += 1;
-  room.game.target = randomItem(["a", "b"]);
-  room.game.locked = { a: false, b: false };
-  room.game.resolved = false;
-  broadcast(room, {
-    type: "color_round",
-    index: room.game.index,
-    target: room.game.target,
-    sprintWins: room.game.sprintWins,
-    at: Date.now(),
-  });
-
-  clearModeTimer(room);
-  room.modeTimer = scheduleRoom(room, () => advanceColor(room), 1250);
-}
-
-function advanceColor(room) {
-  clearModeTimer(room);
-  if (room.phase !== "playing" || room.game?.type !== "color") {
-    return;
-  }
-  room.game.resolved = true;
-  broadcast(room, {
-    type: "color_resolved",
-    winner: null,
-    index: room.game.index,
-    sprintWins: room.game.sprintWins,
-  });
-  scheduleRoom(room, () => beginColorCard(room), 480);
-}
-
-function finishColor(room) {
-  const wins = room.game.sprintWins;
-  let winner;
-  let detail;
-  if (wins.a > wins.b) {
-    winner = "a";
-    detail = `${wins.a} : ${wins.b}，抓住了更多颜色。`;
-  } else if (wins.b > wins.a) {
-    winner = "b";
-    detail = `${wins.a} : ${wins.b}，注意力更稳定。`;
-  } else {
-    winner = room.game.lastSprintWinner || randomItem(["a", "b"]);
-    detail = `双方各抢到 ${wins.a} 张，最后一张色卡决定胜负。`;
-  }
-  finishRound(room, winner, detail);
-}
-
 function finishPrecision(room) {
   if (room.phase !== "playing" || room.game?.type !== "precision") {
     return;
@@ -1087,20 +1004,58 @@ function armDiceTimeout(room) {
         return;
       }
       for (const slot of ["a", "b"]) {
-        if (game.rolls[slot] === null) {
-          game.rolls[slot] = crypto.randomInt(1, 7);
-          broadcast(room, {
-            type: "dice_rolled",
-            player: slot,
-            value: game.rolls[slot],
-            rolls: game.rolls,
-            auto: true,
-          });
+        if (game.rolls[slot] === null && !game.rolling[slot]) {
+          startDiceRoll(room, slot, true);
         }
       }
-      resolveDice(room);
     },
     9000,
+  );
+}
+
+function startDiceRoll(room, slot, auto = false) {
+  const game = room.game;
+  if (
+    room.phase !== "playing" ||
+    game?.type !== "dice" ||
+    game.resolving ||
+    game.rolls[slot] !== null ||
+    game.rolling[slot]
+  ) {
+    return;
+  }
+  game.rolling[slot] = true;
+  game.pending[slot] = crypto.randomInt(1, 7);
+  broadcast(room, {
+    type: "dice_rolling",
+    player: slot,
+    auto: Boolean(auto),
+    at: Date.now(),
+  });
+  const activeGame = game;
+  scheduleRoom(
+    room,
+    () => {
+      if (
+        room.phase !== "playing" ||
+        room.game?.type !== "dice" ||
+        room.game !== activeGame
+      ) {
+        return;
+      }
+      game.rolling[slot] = false;
+      game.rolls[slot] = game.pending[slot];
+      game.pending[slot] = null;
+      broadcast(room, {
+        type: "dice_rolled",
+        player: slot,
+        value: game.rolls[slot],
+        rolls: { ...game.rolls },
+        auto: Boolean(auto),
+      });
+      resolveDice(room);
+    },
+    760,
   );
 }
 
@@ -1110,6 +1065,8 @@ function resolveDice(room) {
     room.phase !== "playing" ||
     game?.type !== "dice" ||
     game.resolving ||
+    game.rolling.a ||
+    game.rolling.b ||
     game.rolls.a === null ||
     game.rolls.b === null
   ) {
@@ -1132,6 +1089,8 @@ function resolveDice(room) {
           return;
         }
         game.rolls = { a: null, b: null };
+        game.rolling = { a: false, b: false };
+        game.pending = { a: null, b: null };
         game.resolving = false;
         game.tieRounds += 1;
         broadcast(room, {
@@ -2535,38 +2494,6 @@ function handleGameInput(room, slot, message = {}) {
     return;
   }
 
-  if (game.type === "color") {
-    if (game.resolved || !game.target || game.locked[slot]) {
-      return;
-    }
-    if (slot === game.target) {
-      game.resolved = true;
-      game.sprintWins[slot] += 1;
-      game.lastSprintWinner = slot;
-      clearModeTimer(room);
-      broadcast(room, {
-        type: "color_resolved",
-        winner: slot,
-        index: game.index,
-        sprintWins: game.sprintWins,
-      });
-      scheduleRoom(room, () => beginColorCard(room), 540);
-    } else {
-      game.locked[slot] = true;
-      broadcast(room, {
-        type: "color_locked",
-        player: slot,
-        locked: game.locked,
-      });
-      if (game.locked.a && game.locked.b) {
-        clearModeTimer(room);
-        game.resolved = true;
-        room.modeTimer = scheduleRoom(room, () => beginColorCard(room), 400);
-      }
-    }
-    return;
-  }
-
   if (game.type === "precision") {
     if (game.locks[slot] !== null) {
       return;
@@ -2588,18 +2515,7 @@ function handleGameInput(room, slot, message = {}) {
   }
 
   if (game.type === "dice") {
-    if (game.resolving || game.rolls[slot] !== null) {
-      return;
-    }
-    game.rolls[slot] = crypto.randomInt(1, 7);
-    broadcast(room, {
-      type: "dice_rolled",
-      player: slot,
-      value: game.rolls[slot],
-      rolls: game.rolls,
-      auto: false,
-    });
-    resolveDice(room);
+    startDiceRoll(room, slot, false);
     return;
   }
 

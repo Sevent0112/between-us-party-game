@@ -427,12 +427,18 @@ test("dice mode rolls on the server, rerolls ties, and awards the higher value",
     );
     assert.equal(round.mode.type, "dice");
     assert.deepEqual(round.game.rolls, { a: null, b: null });
+    assert.deepEqual(round.game.rolling, { a: false, b: false });
 
     let ended = null;
     let finalRolls = null;
     for (let attempt = 1; attempt <= 12 && !ended; attempt += 1) {
       const rolls = {};
       host.send({ type: "game_input" });
+      const rollingA = await host.waitFor(
+        (message) =>
+          message.type === "dice_rolling" && message.player === "a",
+      );
+      assert.equal(rollingA.auto, false);
       const rolledA = await host.waitFor(
         (message) => message.type === "dice_rolled" && message.player === "a",
       );
@@ -446,11 +452,18 @@ test("dice mode rolls on the server, rerolls ties, and awards the higher value",
       while (!settled) {
         const event = await host.waitFor(
           (message) =>
-            ["dice_rolled", "dice_tie", "game_end", "dice_reset"].includes(
-              message.type,
-            ),
+            [
+              "dice_rolling",
+              "dice_rolled",
+              "dice_tie",
+              "game_end",
+              "dice_reset",
+            ].includes(message.type),
           6000,
         );
+        if (event.type === "dice_rolling") {
+          continue;
+        }
         if (event.type === "dice_rolled" && event.player === "b") {
           assert.ok(event.value >= 1 && event.value <= 6);
           assert.deepEqual(event.rolls, { a: rolls.a, b: event.value });
@@ -1112,6 +1125,29 @@ test("gomoku detects five in a row on the server", async () => {
     );
     assert.equal(ended.winner, first);
     assert.match(ended.detail, /连成五子/);
+  } finally {
+    for (const client of clients) {
+      try {
+        client.close();
+      } catch {}
+    }
+    await stopServer(child);
+  }
+});
+
+test("the retired color mode is no longer selectable", async () => {
+  const { child, port } = await startServer({ GAME_MODES: "color" });
+  const clients = [];
+  try {
+    const { host, guest } = await openPair(port);
+    clients.push(host, guest);
+    host.send({ type: "start_round" });
+    const round = await host.waitFor(
+      (message) => message.type === "round_start",
+    );
+    assert.notEqual(round.mode.type, "color");
+    assert.notEqual(round.mode.title, "情绪色卡");
+    assert.ok(round.game.type);
   } finally {
     for (const client of clients) {
       try {

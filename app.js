@@ -19,11 +19,6 @@ const scoreB = document.querySelector("#scoreB");
 const roundNumber = document.querySelector("#roundNumber");
 const toastElement = document.querySelector("#toast");
 
-const COLORS = {
-  a: { name: "朱砂", value: "#ef6446", key: "A" },
-  b: { name: "潮蓝", value: "#2e6576", key: "L" },
-};
-
 const DICE_PIPS = {
   1: [5],
   2: [1, 9],
@@ -87,6 +82,7 @@ const state = {
   editingName: false,
   clockOffset: 0,
   animationFrame: null,
+  diceRoller: null,
   actionHandler: null,
   inputHandler: null,
   lastInputAt: 0,
@@ -234,6 +230,16 @@ const sounds = {
       type: "triangle",
       gain: 0.035,
       slideTo: 760,
+    });
+  },
+  diceRoll() {
+    [260, 320, 290].forEach((frequency, index) => {
+      tone(frequency, {
+        start: index * 0.07,
+        duration: 0.06,
+        type: "triangle",
+        gain: 0.035,
+      });
     });
   },
   toggle() {
@@ -532,39 +538,34 @@ function handleServerMessage(message) {
     return;
   }
 
-  if (message.type === "color_round") {
-    updateColorRound(message);
-    return;
-  }
-
-  if (message.type === "color_locked") {
-    const lane = miniGame.querySelector(
-      `.color-lane-${message.player}`,
-    );
-    lane?.classList.add("is-wrong");
-    if (message.player === state.you) {
-      sounds.wrong();
-      vibrate(18);
-    }
-    const status = miniGame.querySelector("#colorStatus");
-    const name = state.room?.players?.[message.player]?.name || "玩家";
-    if (status) status.textContent = `${name} 看错了颜色，这张暂时不能按`;
-    return;
-  }
-
-  if (message.type === "color_resolved") {
-    updateColorResolved(message);
-    return;
-  }
-
   if (message.type === "precision_locked") {
     updatePrecisionLock(message);
+    return;
+  }
+
+  if (message.type === "dice_rolling") {
+    if (state.game?.type === "dice") {
+      state.game.rolling = {
+        ...(state.game.rolling || { a: false, b: false }),
+        [message.player]: true,
+      };
+      state.game.freshRoll = null;
+      if (message.player === state.you || message.auto) {
+        sounds.diceRoll();
+        vibrate(8);
+      }
+      renderDice({ mode: state.mode, game: state.game });
+    }
     return;
   }
 
   if (message.type === "dice_rolled") {
     if (state.game?.type === "dice") {
       state.game.rolls = message.rolls;
+      state.game.rolling = {
+        ...(state.game.rolling || { a: false, b: false }),
+        [message.player]: false,
+      };
       state.game.freshRoll = message.player;
       state.game.autoRolled = Boolean(message.auto);
       renderDice({ mode: state.mode, game: state.game });
@@ -593,6 +594,7 @@ function handleServerMessage(message) {
   if (message.type === "dice_reset") {
     if (state.game?.type === "dice") {
       state.game.rolls = { a: null, b: null };
+      state.game.rolling = { a: false, b: false };
       state.game.resolving = false;
       state.game.tieRounds = message.tieRounds;
       state.game.freshRoll = null;
@@ -1397,6 +1399,7 @@ function beginRound(message) {
   syncClock(message);
   updateRoomHeader();
   stopAnimation();
+  stopDiceRoller();
   if (message.type === "round_start") {
     sounds.roundStart();
   }
@@ -1405,8 +1408,6 @@ function beginRound(message) {
     renderReaction(message);
   } else if (state.game.type === "tap") {
     renderTap(message);
-  } else if (state.game.type === "color") {
-    renderColor(message);
   } else if (state.game.type === "precision") {
     renderPrecision(message);
   } else if (state.game.type === "dice") {
@@ -1594,111 +1595,6 @@ function updateTapCounts() {
   }
 }
 
-function renderColor(message) {
-  const game = message.game;
-  miniGame.innerHTML = `
-    <div class="mode-frame">
-      ${modeHeading(message.mode)}
-      <div class="playfield">
-        <div class="color-field">
-          ${laneMarkup("a", "A", "color-lane color-lane-a")}
-          <div class="color-card">
-            <span class="color-number" id="colorNumber">CARD ${String(game.index || 0).padStart(2, "0")} / 08</span>
-            <div class="color-swatch" id="colorSwatch"></div>
-            <p class="color-name" id="colorName">${game.target ? COLORS[game.target].name : "正在洗牌"}</p>
-            <p class="color-action" id="colorAction">${game.target ? `请按 ${COLORS[game.target].key}` : "下一张色卡即将出现"}</p>
-            <div class="mini-score" id="colorProgress"></div>
-          </div>
-          ${laneMarkup("b", "L", "color-lane color-lane-b")}
-        </div>
-        <div class="color-status" id="colorStatus">${game.target ? "谁先按对，这张色卡就归谁" : "第一张色卡即将出现"}</div>
-      </div>
-    </div>
-  `;
-  setMiniGameActions(null, sendGameInput);
-  paintColorState();
-}
-
-function paintColorState() {
-  if (state.game?.type !== "color") {
-    return;
-  }
-  const swatch = miniGame.querySelector("#colorSwatch");
-  const name = miniGame.querySelector("#colorName");
-  const action = miniGame.querySelector("#colorAction");
-  const progress = miniGame.querySelector("#colorProgress");
-  const number = miniGame.querySelector("#colorNumber");
-  if (!swatch) return;
-
-  if (state.game.target) {
-    swatch.style.setProperty("--color-surface", COLORS[state.game.target].value);
-    name.textContent = COLORS[state.game.target].name;
-    action.textContent = `请按 ${COLORS[state.game.target].key}`;
-  }
-  number.textContent = `CARD ${String(state.game.index || 0).padStart(2, "0")} / 08`;
-  if (progress) {
-    progress.innerHTML = Array.from({ length: 8 }, (_, index) => {
-      let className = "";
-      if ((state.game.sprintWins.a || 0) > index) {
-        className = "is-won-a";
-      } else if ((state.game.sprintWins.b || 0) > index) {
-        className = "is-won-b";
-      }
-      return `<i class="${className}"></i>`;
-    }).join("");
-  }
-  for (const slot of ["a", "b"]) {
-    miniGame
-      .querySelector(`.color-lane-${slot}`)
-      ?.classList.toggle("is-wrong", Boolean(state.game.locked?.[slot]));
-  }
-}
-
-function updateColorRound(message) {
-  if (state.game?.type !== "color") {
-    return;
-  }
-  state.game.index = message.index;
-  state.game.target = message.target;
-  state.game.sprintWins = message.sprintWins;
-  state.game.locked = { a: false, b: false };
-  state.game.resolved = false;
-  const swatch = miniGame.querySelector("#colorSwatch");
-  swatch?.classList.add("is-changing");
-  miniGame
-    .querySelectorAll(".color-lane")
-    .forEach((lane) => lane.classList.remove("is-wrong", "is-correct"));
-  window.setTimeout(() => {
-    swatch?.classList.remove("is-changing");
-    paintColorState();
-  }, 160);
-  const status = miniGame.querySelector("#colorStatus");
-  if (status) status.textContent = "谁先按对，这张色卡就归谁";
-}
-
-function updateColorResolved(message) {
-  if (state.game?.type !== "color") {
-    return;
-  }
-  state.game.sprintWins = message.sprintWins;
-  state.game.resolved = true;
-  if (message.winner === state.you) {
-    sounds.correct();
-    vibrate(24);
-  } else if (!message.winner) {
-    sounds.wrong();
-  }
-  if (message.winner) {
-    const lane = miniGame.querySelector(`.color-lane-${message.winner}`);
-    lane?.classList.add("is-correct");
-    const status = miniGame.querySelector("#colorStatus");
-    if (status) {
-      status.textContent = `${state.room.players[message.winner]?.name || "玩家"} 拿下第 ${message.index} 张`;
-    }
-  }
-  paintColorState();
-}
-
 function renderPrecision(message) {
   const game = message.game;
   miniGame.innerHTML = `
@@ -1805,30 +1701,76 @@ function playerKey(slot) {
   return slot === "a" ? "A" : "L";
 }
 
+function stopDiceRoller() {
+  if (state.diceRoller !== null && state.diceRoller !== undefined) {
+    window.clearInterval(state.diceRoller);
+    state.diceRoller = null;
+  }
+}
+
+function animateRollingDice() {
+  stopDiceRoller();
+  if (state.game?.type !== "dice") {
+    return;
+  }
+  if (!miniGame.querySelector('[data-die-rolling="true"]')) {
+    return;
+  }
+  state.diceRoller = window.setInterval(() => {
+    if (state.game?.type !== "dice") {
+      stopDiceRoller();
+      return;
+    }
+    const rollingDice = miniGame.querySelectorAll(
+      '[data-die-rolling="true"]',
+    );
+    if (!rollingDice.length) {
+      stopDiceRoller();
+      return;
+    }
+    for (const die of rollingDice) {
+      const face = 1 + Math.floor(Math.random() * 6);
+      die.innerHTML = DICE_PIPS[face]
+        .map((position) => `<i class="pip-${position}"></i>`)
+        .join("");
+    }
+  }, 85);
+}
+
 function dieMarkup(slot, game) {
   const isYou = state.you === slot;
+  const rolling = Boolean(game.rolling?.[slot]);
   const value = game.rolls?.[slot] ?? null;
-  const fresh = game.freshRoll === slot;
-  const pips = value
-    ? DICE_PIPS[value].map((position) => `<i class="pip-${position}"></i>`).join("")
+  const fresh = !rolling && game.freshRoll === slot;
+  const shownValue = rolling ? 1 + Math.floor(Math.random() * 6) : value;
+  const pips = shownValue
+    ? DICE_PIPS[shownValue]
+        .map((position) => `<i class="pip-${position}"></i>`)
+        .join("")
     : "<b>?</b>";
-  const interactive = isYou && value === null && !game.resolving;
+  const interactive =
+    isYou && value === null && !rolling && !game.resolving;
+  const stateClass = rolling ? "is-rolling" : value ? "is-rolled" : "";
   return `
     <div
-      class="die-card ${isYou ? "is-you" : "is-opponent"} ${value ? "is-rolled" : ""} ${fresh ? "is-fresh" : ""}"
+      class="die-card ${isYou ? "is-you" : "is-opponent"} ${stateClass} ${fresh ? "is-fresh" : ""}"
       ${interactive ? 'data-action="game-input" role="button" tabindex="0"' : ""}
-      aria-label="${escapeHTML(playerName(slot))}的色子${value ? ` ${value} 点` : "，尚未摇出"}"
+      aria-label="${escapeHTML(playerName(slot))}的色子${rolling ? "，正在滚动" : value ? ` ${value} 点` : "，尚未摇出"}"
     >
       <span class="lane-player">${escapeHTML(playerName(slot))}${isYou ? " · 你" : ""}</span>
-      <div class="die ${value ? "is-face" : "is-empty"}">${pips}</div>
+      <div class="die ${rolling ? "is-rolling" : value ? "is-face" : "is-empty"}" ${rolling ? 'data-die-rolling="true"' : ""}>${pips}</div>
       <span class="die-caption">${
-        value
-          ? `${value} 点${fresh ? " · 刚刚摇出" : ""}${fresh && game.autoRolled ? " · 超时自动摇出" : ""}`
-          : isYou
-            ? `按 ${playerKey(slot)} 或点这里摇色子`
-            : game.resolving
-              ? "等待重新开摇"
-              : "等待对方摇色子"
+        rolling
+          ? isYou
+            ? "你的色子正在滚动…"
+            : "对方正在摇色子…"
+          : value
+            ? `${value} 点${fresh ? " · 刚刚摇出" : ""}${fresh && game.autoRolled ? " · 超时自动摇出" : ""}`
+            : isYou
+              ? `按 ${playerKey(slot)} 或点这里摇色子`
+              : game.resolving
+                ? "等待重新开摇"
+                : "等待对方摇色子"
       }</span>
     </div>
   `;
@@ -1840,10 +1782,34 @@ function diceStatusText(game) {
   const other = game.rolls?.[otherSlot];
   const mineRolled = mine !== null && mine !== undefined;
   const otherRolled = other !== null && other !== undefined;
+  const myRolling = Boolean(game.rolling?.[state.you]);
+  const otherRolling = Boolean(game.rolling?.[otherSlot]);
   if (game.resolving) {
     return {
       title: `平局！两边都是 ${mine} 点`,
       sub: "别急，色子会自动重摇一轮",
+    };
+  }
+  if (myRolling && otherRolling) {
+    return {
+      title: "两颗色子都在滚动…",
+      sub: "落定之前谁也不能再摇",
+    };
+  }
+  if (myRolling) {
+    return {
+      title: "你的色子正在滚动…",
+      sub: otherRolled
+        ? `对方已经摇出 ${other} 点，看看你的手气`
+        : "马上落定，看看会摇出几点",
+    };
+  }
+  if (otherRolling) {
+    return {
+      title: "对方正在摇色子…",
+      sub: mineRolled
+        ? `你已经摇出 ${mine} 点，等对方的色子落定`
+        : "等对方的色子落定",
     };
   }
   if (mineRolled && !otherRolled) {
@@ -1867,6 +1833,7 @@ function diceStatusText(game) {
 }
 
 function renderDice(message) {
+  stopDiceRoller();
   const game = message.game;
   const status = diceStatusText(game);
   miniGame.innerHTML = `
@@ -1891,6 +1858,7 @@ function renderDice(message) {
     </div>
   `;
   setMiniGameActions(null, sendGameInput);
+  animateRollingDice();
 }
 
 function rpsHandView(slot, game) {
@@ -2897,6 +2865,7 @@ function renderGomoku(message) {
 function showGameEnd(message) {
   if (!state.room) return;
   stopAnimation();
+  stopDiceRoller();
   if (message.winner === state.you) {
     sounds.win();
     vibrate([30, 40, 60]);
@@ -3883,6 +3852,7 @@ quitButton.addEventListener("click", () => {
   state.voicePresence = { a: false, b: false };
   state.editingName = false;
   stopAnimation();
+  stopDiceRoller();
   miniGame.innerHTML = "";
   gameShell.hidden = true;
   setupView.hidden = false;

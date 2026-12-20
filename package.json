@@ -1,6 +1,6 @@
 {
   "name": "between-us-party-game",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "private": true,
   "description": "双人随机竞赛与真心话惩罚循环小游戏",
   "scripts": {
