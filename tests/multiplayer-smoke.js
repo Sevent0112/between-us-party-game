@@ -99,6 +99,12 @@ async function run() {
   assert.equal(voiceSignal.payload.description.sdp, "smoke-test");
 
   host.send({ type: "start_round" });
+  const readyOne = await host.waitFor(
+    (message) => message.type === "ready_state" && message.round === 1,
+  );
+  assert.deepEqual(readyOne.ready, { a: false, b: false });
+  host.send({ type: "player_ready" });
+  guest.send({ type: "player_ready" });
   const round = await host.waitFor(
     (message) => message.type === "round_start",
   );
@@ -237,6 +243,13 @@ async function run() {
   assert.equal(submitted.answer, "这是联机流程测试回答。");
 
   winner.send({ type: "review_answer", decision: "accept" });
+  const readyTwo = await host.waitFor(
+    (message) => message.type === "ready_state" && message.round === 2,
+    5000,
+  );
+  assert.deepEqual(readyTwo.ready, { a: false, b: false });
+  host.send({ type: "player_ready" });
+  guest.send({ type: "player_ready" });
   const nextRound = await host.waitFor(
     (message) => message.type === "round_start" && message.round === 2,
     5000,

@@ -75,6 +75,7 @@ const state = {
   mode: null,
   game: null,
   question: null,
+  ready: null,
   pendingChoice: null,
   quizPicks: { a: null, b: null },
   oddPicks: { a: null, b: null },
@@ -468,8 +469,14 @@ function handleServerMessage(message) {
     if (message.status === "waiting") {
       state.game = null;
       state.question = null;
+      state.ready = null;
       stopAnimation();
       renderLobby();
+    } else if (message.status === "ready") {
+      state.editingName = false;
+      if (state.ready?.round === message.round) {
+        renderReadyScreen();
+      }
     } else if (message.status === "playing") {
       state.editingName = false;
     } else if (message.status === "question" && state.question) {
@@ -480,6 +487,37 @@ function handleServerMessage(message) {
     ) {
       updateRoomHeader();
     }
+    return;
+  }
+
+  if (message.type === "ready_state") {
+    state.ready = {
+      round: message.round,
+      ready: {
+        a: Boolean(message.ready?.a),
+        b: Boolean(message.ready?.b),
+      },
+    };
+    if (state.room) {
+      state.room.round = message.round;
+    }
+    state.game = null;
+    state.question = null;
+    state.blackjack = null;
+    stopAnimation();
+    stopDiceRoller();
+    updateRoomHeader();
+    renderReadyScreen();
+    if (state.ready.ready.a && state.ready.ready.b) {
+      sounds.go();
+      vibrate(20);
+    }
+    return;
+  }
+
+  if (message.type === "round_settling") {
+    sounds.countdown();
+    showToast("本局结果即将揭晓…", 1400);
     return;
   }
 
@@ -1382,6 +1420,92 @@ function renderLobby() {
   }
 }
 
+function renderReadyScreen() {
+  const readyState = state.ready;
+  if (!readyState || !state.room) {
+    return;
+  }
+  const both = readyState.ready.a && readyState.ready.b;
+  const mine = Boolean(readyState.ready[state.you]);
+  const other = opponentOf(state.you);
+  const playerCard = (slot) => {
+    const isYou = state.you === slot;
+    const ok = Boolean(readyState.ready[slot]);
+    return `
+      <div class="ready-player ready-player-${slot} ${isYou ? "is-you" : ""} ${ok ? "is-ready" : ""}">
+        <span class="ready-check" aria-hidden="true">${ok ? "✓" : "…"}</span>
+        <div>
+          <span class="lane-player">${escapeHTML(playerName(slot))}${isYou ? " · 你" : ""}</span>
+          <strong>${ok ? "已准备" : "等待准备"}</strong>
+        </div>
+        <em>${ok ? "READY" : "WAITING"}</em>
+      </div>
+    `;
+  };
+  const label = mine
+    ? both
+      ? "双方已就绪，马上开始…"
+      : "已准备，等待对方…"
+    : "准备，开始本局";
+  miniGame.innerHTML = `
+    <div class="mode-frame ready-frame">
+      <div class="mode-heading">
+        <div class="mode-titleblock">
+          <div class="mode-tagline">ROUND ${String(readyState.round).padStart(2, "0")} · READY CHECK</div>
+          <h2>${both ? "两个人都准备好了！" : "准备好了再出发"}</h2>
+          <p class="mode-description">每局开始前都需要双方各点一次准备。两个人都就绪后，本局随机小游戏才会揭晓。</p>
+        </div>
+        <div class="mode-duration">准备阶段</div>
+      </div>
+      <div class="playfield">
+        <div class="ready-field">
+          <div class="ready-players">
+            ${playerCard("a")}
+            <div class="ready-versus">VS</div>
+            ${playerCard("b")}
+          </div>
+          <button
+            type="button"
+            class="primary-button ready-button ${mine ? "is-waiting" : ""}"
+            data-action="player-ready"
+            ${mine ? "disabled" : ""}
+            aria-pressed="${mine}"
+          >
+            <span>${label}</span>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h13M13 6l6 6-6 6"/></svg>
+          </button>
+          <div class="field-status ready-footnote">
+            ${
+              both
+                ? "双方都已准备，游戏马上开始"
+                : mine
+                  ? `等待 ${escapeHTML(playerName(other))} 点击准备`
+                  : "神秘小游戏会在双方准备后随机抽取"
+            }
+            <span>${both ? "马上揭晓本局玩法" : "本局不会提前公布玩法，保持一点期待"}</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+  setMiniGameActions(null, null);
+}
+
+function markReadyFromUi() {
+  if (
+    state.room?.status !== "ready" ||
+    !state.ready ||
+    state.ready.ready[state.you]
+  ) {
+    return;
+  }
+  state.ready.ready[state.you] = true;
+  renderReadyScreen();
+  sounds.lock();
+  vibrate(10);
+  send({ type: "player_ready" });
+}
+
 function setMiniGameActions(actionHandler, inputHandler = null) {
   state.actionHandler = actionHandler;
   state.inputHandler = inputHandler;
@@ -1391,6 +1515,7 @@ function beginRound(message) {
   state.game = { ...message.game };
   state.mode = message.mode;
   state.question = null;
+  state.ready = null;
   state.pendingChoice = null;
   state.quizPicks = { a: null, b: null };
   state.oddPicks = { a: null, b: null };
@@ -3655,6 +3780,8 @@ function handleAction(action, dataset = {}) {
     startVoiceFromUi();
   } else if (action === "start-round") {
     send({ type: "start_round" });
+  } else if (action === "player-ready") {
+    markReadyFromUi();
   } else if (action === "edit-name") {
     state.editingName = true;
     renderLobby();
@@ -3845,6 +3972,7 @@ quitButton.addEventListener("click", () => {
   state.you = null;
   state.game = null;
   state.question = null;
+  state.ready = null;
   state.pendingChoice = null;
   state.quizPicks = { a: null, b: null };
   state.oddPicks = { a: null, b: null };

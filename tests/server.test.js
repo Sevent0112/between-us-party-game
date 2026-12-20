@@ -162,6 +162,36 @@ async function openPair(port) {
   return { host, guest, code: created.code };
 }
 
+async function readyUpBoth(host, guest, roundNumber) {
+  const ready = await host.waitFor(
+    (message) =>
+      message.type === "ready_state" && message.round === roundNumber,
+    5000,
+  );
+  assert.deepEqual(ready.ready, { a: false, b: false });
+  host.send({ type: "player_ready" });
+  const oneReady = await host.waitFor(
+    (message) =>
+      message.type === "ready_state" &&
+      message.round === roundNumber &&
+      message.ready?.a === true &&
+      message.ready?.b === false,
+    5000,
+  );
+  assert.deepEqual(oneReady.ready, { a: true, b: false });
+  guest.send({ type: "player_ready" });
+  return host.waitFor(
+    (message) =>
+      message.type === "round_start" && message.round === roundNumber,
+    5000,
+  );
+}
+
+async function startFirstRound(host, guest) {
+  host.send({ type: "start_round" });
+  return readyUpBoth(host, guest, 1);
+}
+
 test("serves only whitelisted assets and survives malformed requests", async () => {
   const { child, port } = await startServer();
   try {
@@ -249,15 +279,16 @@ test("plays a round, syncs answers, and lets a new guest reclaim a dropped seat"
     );
     assert.match(notHost.message, /只有房主可以开始/);
 
-    host.send({ type: "start_round" });
-    const round = await host.waitFor(
-      (message) => message.type === "round_start",
-    );
+    const round = await startFirstRound(host, guest);
     assert.equal(round.round, 1);
     assert.equal(round.mode.type, "reaction");
 
     await host.waitFor((message) => message.type === "reaction_signal");
     host.send({ type: "game_input" });
+    const reactionSettling = await host.waitFor(
+      (message) => message.type === "round_settling",
+    );
+    assert.equal(reactionSettling.duration, 1700);
     const ended = await host.waitFor(
       (message) => message.type === "game_end",
     );
@@ -323,9 +354,7 @@ test("plays a round, syncs answers, and lets a new guest reclaim a dropped seat"
       (message) => message.type === "answer_accepted",
     );
     assert.equal(accepted.answer, "这是认真重写后的回答。");
-    const secondRound = await host.waitFor(
-      (message) => message.type === "round_start" && message.round === 2,
-    );
+    const secondRound = await readyUpBoth(host, guest, 2);
     assert.equal(secondRound.mode.type, "reaction");
     assert.equal(secondRound.scores.a, 1);
 
@@ -378,10 +407,7 @@ test("ignores a tap flood instead of trusting client-side throttling", async () 
     const { host, guest } = await openPair(port);
     clients.push(host, guest);
 
-    host.send({ type: "start_round" });
-    const round = await host.waitFor(
-      (message) => message.type === "round_start",
-    );
+    const round = await startFirstRound(host, guest);
     assert.equal(round.mode.type, "tap");
 
     await host.waitFor((message) => message.type === "tap_live");
@@ -421,16 +447,14 @@ test("dice mode rolls on the server, rerolls ties, and awards the higher value",
     const { host, guest } = await openPair(port);
     clients.push(host, guest);
 
-    host.send({ type: "start_round" });
-    const round = await host.waitFor(
-      (message) => message.type === "round_start",
-    );
+    const round = await startFirstRound(host, guest);
     assert.equal(round.mode.type, "dice");
     assert.deepEqual(round.game.rolls, { a: null, b: null });
     assert.deepEqual(round.game.rolling, { a: false, b: false });
 
     let ended = null;
     let finalRolls = null;
+    let settlingSeen = false;
     for (let attempt = 1; attempt <= 12 && !ended; attempt += 1) {
       const rolls = {};
       host.send({ type: "game_input" });
@@ -456,12 +480,18 @@ test("dice mode rolls on the server, rerolls ties, and awards the higher value",
               "dice_rolling",
               "dice_rolled",
               "dice_tie",
+              "round_settling",
               "game_end",
               "dice_reset",
             ].includes(message.type),
           6000,
         );
         if (event.type === "dice_rolling") {
+          continue;
+        }
+        if (event.type === "round_settling") {
+          assert.equal(event.duration, 2000);
+          settlingSeen = true;
           continue;
         }
         if (event.type === "dice_rolled" && event.player === "b") {
@@ -481,6 +511,7 @@ test("dice mode rolls on the server, rerolls ties, and awards the higher value",
     }
 
     assert.ok(ended, "dice should resolve within 12 attempts");
+    assert.equal(settlingSeen, true);
     assert.ok(finalRolls.a >= 1 && finalRolls.b >= 1);
     assert.notEqual(finalRolls.a, finalRolls.b);
     assert.equal(
@@ -505,10 +536,7 @@ test("rock paper scissors hides picks, rerolls ties, and resolves winners", asyn
     const { host, guest } = await openPair(port);
     clients.push(host, guest);
 
-    host.send({ type: "start_round" });
-    const round = await host.waitFor(
-      (message) => message.type === "round_start",
-    );
+    const round = await startFirstRound(host, guest);
     assert.equal(round.mode.type, "rps");
     assert.deepEqual(round.game.picks, { a: null, b: null });
 
@@ -561,10 +589,7 @@ test("lucky coin rerolls matching guesses and pays the correct face", async () =
     const { host, guest } = await openPair(port);
     clients.push(host, guest);
 
-    host.send({ type: "start_round" });
-    const round = await host.waitFor(
-      (message) => message.type === "round_start",
-    );
+    const round = await startFirstRound(host, guest);
     assert.equal(round.mode.type, "coin");
     assert.equal(round.game.face, null);
 
@@ -612,10 +637,7 @@ test("quick math hides the answer, locks wrong picks, and resolves the round", a
     const { host, guest } = await openPair(port);
     clients.push(host, guest);
 
-    host.send({ type: "start_round" });
-    const round = await host.waitFor(
-      (message) => message.type === "round_start",
-    );
+    const round = await startFirstRound(host, guest);
     assert.equal(round.mode.type, "quiz");
     assert.equal(Object.hasOwn(round.game, "answer"), false);
 
@@ -698,11 +720,7 @@ test("mode history avoids repeats within the recent window", async () => {
     const modes = [];
     host.send({ type: "start_round" });
     for (let roundNumber = 1; roundNumber <= 4; roundNumber += 1) {
-      const round = await host.waitFor(
-        (message) =>
-          message.type === "round_start" && message.round === roundNumber,
-        6000,
-      );
+      const round = await readyUpBoth(host, guest, roundNumber);
       modes.push(round.mode.type);
 
       if (round.mode.type === "rps") {
@@ -764,10 +782,7 @@ test("memory mode hides the sequence, resets mistakes, and rewards a clean repla
     const { host, guest } = await openPair(port);
     clients.push(host, guest);
 
-    host.send({ type: "start_round" });
-    const round = await host.waitFor(
-      (message) => message.type === "round_start",
-    );
+    const round = await startFirstRound(host, guest);
     assert.equal(round.mode.type, "memory");
     assert.equal(Object.hasOwn(round.game, "sequence"), false);
     assert.ok(round.game.length >= 4 && round.game.length <= 5);
@@ -828,10 +843,7 @@ test("odd-one-out runs a best of three and locks wrong guesses", async () => {
     const { host, guest } = await openPair(port);
     clients.push(host, guest);
 
-    host.send({ type: "start_round" });
-    const round = await host.waitFor(
-      (message) => message.type === "round_start",
-    );
+    const round = await startFirstRound(host, guest);
     assert.equal(round.mode.type, "odd");
 
     const findOdd = (cells) => {
@@ -905,10 +917,7 @@ test("blackjack keeps hands private, allows hit and stand, then pays the winner"
     const { host, guest } = await openPair(port);
     clients.push(host, guest);
 
-    host.send({ type: "start_round" });
-    const round = await host.waitFor(
-      (message) => message.type === "round_start",
-    );
+    const round = await startFirstRound(host, guest);
     assert.equal(round.mode.type, "blackjack");
     assert.equal(Object.hasOwn(round.game, "hands"), false);
     assert.equal(Object.hasOwn(round.game, "deck"), false);
@@ -972,10 +981,7 @@ test("whack-a-mole spawns server-side targets and counts one hit per player", as
     const { host, guest } = await openPair(port);
     clients.push(host, guest);
 
-    host.send({ type: "start_round" });
-    const round = await host.waitFor(
-      (message) => message.type === "round_start",
-    );
+    const round = await startFirstRound(host, guest);
     assert.equal(round.mode.type, "mole");
     assert.equal(round.game.live, false);
 
@@ -1024,10 +1030,7 @@ test("tic-tac-toe enforces turns and ends on a three-in-a-row", async () => {
     clients.push(host, guest);
     const bySlot = { a: host, b: guest };
 
-    host.send({ type: "start_round" });
-    const round = await host.waitFor(
-      (message) => message.type === "round_start",
-    );
+    const round = await startFirstRound(host, guest);
     assert.equal(round.mode.type, "tictactoe");
     assert.equal(round.game.board.length, 9);
     const first = round.game.firstPlayer;
@@ -1085,10 +1088,7 @@ test("gomoku detects five in a row on the server", async () => {
     clients.push(host, guest);
     const bySlot = { a: host, b: guest };
 
-    host.send({ type: "start_round" });
-    const round = await host.waitFor(
-      (message) => message.type === "round_start",
-    );
+    const round = await startFirstRound(host, guest);
     assert.equal(round.mode.type, "gomoku");
     assert.equal(round.game.size, 11);
     assert.equal(round.game.board.length, 121);
@@ -1141,10 +1141,7 @@ test("the retired color mode is no longer selectable", async () => {
   try {
     const { host, guest } = await openPair(port);
     clients.push(host, guest);
-    host.send({ type: "start_round" });
-    const round = await host.waitFor(
-      (message) => message.type === "round_start",
-    );
+    const round = await startFirstRound(host, guest);
     assert.notEqual(round.mode.type, "color");
     assert.notEqual(round.mode.title, "情绪色卡");
     assert.ok(round.game.type);

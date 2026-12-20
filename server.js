@@ -627,12 +627,26 @@ function roundStartPayload(room) {
 function sendCurrentState(room, socket) {
   sendRoomState(room);
 
-  if (room.phase === "playing" && room.game) {
+  if (room.phase === "ready") {
+    send(socket, {
+      type: "ready_state",
+      round: room.round,
+      ready: { ...room.ready },
+      serverTime: Date.now(),
+    });
+  } else if (
+    (room.phase === "playing" || room.phase === "settling") &&
+    room.game
+  ) {
     send(socket, {
       ...roundStartPayload(room),
       type: "sync_state",
     });
-    if (room.game.type === "blackjack" && room.game.started) {
+    if (
+      room.phase === "playing" &&
+      room.game.type === "blackjack" &&
+      room.game.started
+    ) {
       const slot = room.players.a?.socket === socket ? "a" : "b";
       sendBlackjackState(room, slot, socket);
     }
@@ -677,6 +691,60 @@ function pickMode(room) {
   return randomItem(choices.length ? choices : MODE_POOL);
 }
 
+function enterReadyPhase(room) {
+  clearRoomTimers(room);
+  room.phase = "ready";
+  room.ready = { a: false, b: false };
+  room.readyScheduled = false;
+  room.game = null;
+  room.question = null;
+  room.lastResult = null;
+  room.pendingResult = null;
+  broadcast(room, {
+    type: "ready_state",
+    round: room.round,
+    ready: { a: false, b: false },
+    serverTime: Date.now(),
+  });
+  sendRoomState(room);
+}
+
+function markPlayerReady(room, slot) {
+  if (room.phase !== "ready" || !room.ready || room.ready[slot]) {
+    return;
+  }
+  room.ready[slot] = true;
+  broadcast(room, {
+    type: "ready_state",
+    round: room.round,
+    ready: { ...room.ready },
+    serverTime: Date.now(),
+  });
+  if (room.ready.a && room.ready.b && !room.readyScheduled) {
+    room.readyScheduled = true;
+    scheduleRoom(
+      room,
+      () => {
+        if (room.phase !== "ready" || !room.ready?.a || !room.ready?.b) {
+          return;
+        }
+        room.readyScheduled = false;
+        if (!startRound(room)) {
+          room.ready = { a: false, b: false };
+          broadcast(room, {
+            type: "ready_state",
+            round: room.round,
+            ready: { a: false, b: false },
+            serverTime: Date.now(),
+          });
+          sendRoomState(room);
+        }
+      },
+      900,
+    );
+  }
+}
+
 function startRound(room) {
   if (!room.players.a || !room.players.b) {
     return false;
@@ -689,6 +757,8 @@ function startRound(room) {
   room.phase = "playing";
   room.lastResult = null;
   room.question = null;
+  room.pendingResult = null;
+  room.readyScheduled = false;
 
   const type = pickMode(room);
   if (!Array.isArray(room.modeHistory)) {
@@ -902,13 +972,46 @@ function startRound(room) {
   return true;
 }
 
-function finishRound(room, winner, detail) {
-  if (room.phase !== "playing" || !room.players[winner]) {
+function finishRound(room, winner, detail, settleDelay = 0) {
+  if (
+    room.phase === "settling" ||
+    room.phase !== "playing" ||
+    !room.players[winner]
+  ) {
+    return;
+  }
+
+  if (settleDelay > 0) {
+    clearRoomTimers(room);
+    room.phase = "settling";
+    room.pendingResult = { winner, detail };
+    broadcast(room, {
+      type: "round_settling",
+      round: room.round,
+      duration: settleDelay,
+      at: Date.now(),
+    });
+    scheduleRoom(
+      room,
+      () => finalizeRound(room, winner, detail),
+      settleDelay,
+    );
+    return;
+  }
+  finalizeRound(room, winner, detail);
+}
+
+function finalizeRound(room, winner, detail) {
+  if (!room.players[winner]) {
+    return;
+  }
+  if (room.phase !== "playing" && room.phase !== "settling") {
     return;
   }
 
   clearRoomTimers(room);
   room.phase = "result";
+  room.pendingResult = null;
   room.players[winner].score += 1;
   room.lastResult = {
     round: room.round,
@@ -955,7 +1058,7 @@ function finishTap(room) {
     }
   }
 
-  finishRound(room, winner, detail);
+  finishRound(room, winner, detail, 1800);
 }
 
 function finishPrecision(room) {
@@ -986,7 +1089,7 @@ function finishPrecision(room) {
     detail = "指针跑到终点，两次都没出手；最后一拍随机判定。";
   }
 
-  finishRound(room, winner, detail);
+  finishRound(room, winner, detail, 1800);
 }
 
 function armDiceTimeout(room) {
@@ -1109,6 +1212,7 @@ function resolveDice(room) {
     room,
     winner,
     `色子 ${game.rolls.a} : ${game.rolls.b}，${room.players[winner].name} 点数更大。`,
+    2000,
   );
 }
 
@@ -1384,6 +1488,7 @@ function finishQuizExhausted(room) {
     room,
     winner,
     `三道题都没人答对，${room.players[winner].name} 被幸运女神选中。`,
+    1600,
   );
 }
 
@@ -1564,6 +1669,7 @@ function handleMemoryInput(room, slot, choice) {
         room,
         slot,
         `${room.players[slot].name} 完整复现了 ${game.sequence.length} 盏灯的序列。`,
+        1800,
       );
     }
     return;
@@ -1595,12 +1701,14 @@ function finishMemoryTimeout(room) {
       room,
       "a",
       `时间到，${room.players.a.name} 记住了更长的序列（${a} : ${b}）。`,
+      1400,
     );
   } else if (b > a) {
     finishRound(
       room,
       "b",
       `时间到，${room.players.b.name} 记住了更长的序列（${b} : ${a}）。`,
+      1400,
     );
   } else {
     const winner = randomItem(["a", "b"]);
@@ -1608,6 +1716,7 @@ function finishMemoryTimeout(room) {
       room,
       winner,
       `时间到，两人都记住了 ${a} 步，按手气判定。`,
+      1400,
     );
   }
 }
@@ -2056,12 +2165,14 @@ function finishMole(room) {
       room,
       "a",
       `地鼠 ${a} : ${b}，${room.players.a.name} 敲中了更多。`,
+      1600,
     );
   } else if (b > a) {
     finishRound(
       room,
       "b",
       `地鼠 ${b} : ${a}，${room.players.b.name} 敲中了更多。`,
+      1600,
     );
   } else {
     const winner = randomItem(["a", "b"]);
@@ -2069,6 +2180,7 @@ function finishMole(room) {
       room,
       winner,
       `双方都敲中 ${a} 只地鼠，最后一锤按手气判定。`,
+      1600,
     );
   }
 }
@@ -2468,10 +2580,16 @@ function handleGameInput(room, slot, message = {}) {
         room,
         slot === "a" ? "b" : "a",
         `${room.players[slot].name} 抢先了一步，信号还没有亮。`,
+        1700,
       );
       return;
     }
-    finishRound(room, slot, `${room.players[slot].name} 先接住了信号。`);
+    finishRound(
+      room,
+      slot,
+      `${room.players[slot].name} 先接住了信号。`,
+      1700,
+    );
     return;
   }
 
@@ -2675,6 +2793,9 @@ function resetRoomToWaiting(room, remainingSlot) {
   room.lastResult = null;
   room.question = null;
   room.modeTimer = null;
+  room.ready = { a: false, b: false };
+  room.readyScheduled = false;
+  room.pendingResult = null;
   if (room.players[remainingSlot]) {
     room.players[remainingSlot].score = 0;
   }
@@ -2733,6 +2854,9 @@ function handleMessage(socket, message) {
       question: null,
       timers: new Set(),
       modeTimer: null,
+      ready: { a: false, b: false },
+      readyScheduled: false,
+      pendingResult: null,
       createdAt: Date.now(),
       emptySince: null,
     };
@@ -2807,10 +2931,17 @@ function handleMessage(socket, message) {
     if (room.phase !== "waiting") {
       return;
     }
-    if (!startRound(room)) {
+    if (!room.players.a?.connected || !room.players.b?.connected) {
       sendError(socket, "对方暂时离线，等重新连接后再开始。");
       sendRoomState(room);
+      return;
     }
+    enterReadyPhase(room);
+    return;
+  }
+
+  if (message.type === "player_ready") {
+    markPlayerReady(room, slot);
     return;
   }
 
@@ -2888,20 +3019,9 @@ function handleMessage(socket, message) {
       loser: room.question.loser,
       answer: room.question.answer,
     };
-    if (!room.players.a?.connected || !room.players.b?.connected) {
-      sendError(socket, "对方暂时离线，等重新连接后再继续。");
-      sendRoomState(room);
-      return;
-    }
     broadcast(room, { type: "answer_accepted", ...reviewed });
     room.round += 1;
-    room.phase = "waiting";
-    if (!startRound(room)) {
-      room.round = previousRound;
-      room.phase = "answer_submitted";
-      sendError(socket, "对方暂时离线，等重新连接后再继续。");
-      sendRoomState(room);
-    }
+    enterReadyPhase(room);
     return;
   }
 
