@@ -1,0 +1,20 @@
+# Dependencies
+node_modules/
+
+# Logs and local runtime files
+*.log
+npm-debug.log*
+.env
+.env.*
+!.env.example
+
+# Test and coverage output
+coverage/
+.nyc_output/
+
+# Editors and OS files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp

@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="description"
+      content="双人随机竞赛与真心话惩罚循环小游戏。"
+    />
+    <meta name="theme-color" content="#f2eee6" />
+    <title>两颗心之间 · 双人小游戏</title>
+    <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="paper-noise" aria-hidden="true"></div>
+    <div class="ambient ambient-one" aria-hidden="true"></div>
+    <div class="ambient ambient-two" aria-hidden="true"></div>
+
+    <header class="site-header">
+      <a class="brand" href="./" aria-label="两颗心之间首页">
+        <span class="brand-mark" aria-hidden="true">
+          <i></i><i></i><b></b>
+        </span>
+        <span>
+          <strong>两颗心之间</strong>
+          <small>BETWEEN US</small>
+        </span>
+      </a>
+      <span class="header-note">一台设备 · 两个人 · 无限接近</span>
+    </header>
+
+    <main id="app">
+      <section class="view setup-view" id="setupView" aria-labelledby="heroTitle">
+        <div class="hero-copy">
+          <p class="eyebrow">
+            <span>TONIGHT'S LITTLE GAME</span>
+            <b>双人限定</b>
+          </p>
+          <h1 id="heroTitle">把距离，<br /><em>玩近一点。</em></h1>
+          <p class="hero-intro">
+            随机抽一场小比赛，输的人回答一个真心话。
+            <br />没有复杂规则，只有一点胜负心和很多了解。
+          </p>
+
+          <div class="loop-line" aria-label="游戏流程">
+            <div class="loop-item">
+              <span>01</span>
+              <p>随机竞赛</p>
+            </div>
+            <i aria-hidden="true"></i>
+            <div class="loop-item">
+              <span>02</span>
+              <p>分出胜负</p>
+            </div>
+            <i aria-hidden="true"></i>
+            <div class="loop-item">
+              <span>03</span>
+              <p>回答真心话</p>
+            </div>
+            <i aria-hidden="true"></i>
+            <div class="loop-item">
+              <span>04</span>
+              <p>再来一局</p>
+            </div>
+          </div>
+
+          <div class="mode-orbit" aria-hidden="true">
+            <div class="orbit-ring orbit-ring-large"></div>
+            <div class="orbit-ring orbit-ring-small"></div>
+            <span class="orbit-label orbit-label-one">反应</span>
+            <span class="orbit-label orbit-label-two">手速</span>
+            <span class="orbit-label orbit-label-three">默契</span>
+            <div class="orbit-heart">
+              <svg viewBox="0 0 64 58" role="presentation">
+                <path
+                  d="M32 53C24.2 45.9 8 33.8 8 19.5 8 10.8 14.2 5 22.1 5c4.2 0 8 2.1 9.9 5.6C33.9 7.1 37.7 5 41.9 5 49.8 5 56 10.8 56 19.5 56 33.8 39.8 45.9 32 53Z"
+                />
+              </svg>
+            </div>
+          </div>
+        </div>
+
+        <aside class="setup-card room-entry-card" aria-labelledby="setupTitle">
+          <div class="card-topline">
+            <span>ONLINE ROOM · 双人联机</span>
+            <span class="private-pill live-pill" id="connectionStatus">
+              正在连接
+            </span>
+          </div>
+          <h2 id="setupTitle">各自起名，再见面</h2>
+          <p class="card-lead">
+            房主和受邀者分别填写自己的昵称，不替对方决定。
+          </p>
+
+          <label class="single-name-field">
+            <span class="player-dot player-dot-a"></span>
+            <span class="field-copy">
+              <small>我的昵称 · 只代表我自己</small>
+              <input
+                id="nicknameInput"
+                type="text"
+                value=""
+                maxlength="8"
+                autocomplete="nickname"
+                placeholder="给自己起个名字"
+                aria-label="你的昵称"
+              />
+            </span>
+          </label>
+
+          <button
+            class="primary-button create-room-button"
+            id="createRoomButton"
+            type="button"
+            disabled
+          >
+            <span>创建双人房间</span>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M5 12h13M13 6l6 6-6 6" />
+            </svg>
+          </button>
+
+          <div class="entry-divider">
+            <span>或者，加入朋友的房间</span>
+          </div>
+
+          <div class="join-room-row">
+            <label class="room-code-field">
+              <span>房间号</span>
+              <input
+                id="roomCodeInput"
+                type="text"
+                inputmode="numeric"
+                maxlength="6"
+                placeholder="6 位数字"
+                autocomplete="one-time-code"
+                aria-label="六位房间号"
+              />
+            </label>
+            <button
+              class="join-room-button"
+              id="joinRoomButton"
+              type="button"
+              disabled
+            >
+              加入
+            </button>
+          </div>
+
+          <div class="game-deck">
+            <div class="deck-head">
+              <span>每局随机抽取</span>
+              <span>服务器统一判定</span>
+            </div>
+            <div class="deck-tags">
+              <span><i class="tag-dot tag-dot-orange"></i>谁先心动</span>
+              <span><i class="tag-dot tag-dot-blue"></i>手速风暴</span>
+              <span><i class="tag-dot tag-dot-yellow"></i>情绪色卡</span>
+              <span><i class="tag-dot tag-dot-green"></i>心跳止点</span>
+            </div>
+          </div>
+
+          <p class="setup-footnote">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3Z" />
+              <path d="M5 11v1a7 7 0 0 0 14 0v-1M12 19v3M8 22h8" />
+            </svg>
+            房间内支持双人实时语音，点击麦克风后可开启。
+          </p>
+        </aside>
+      </section>
+
+      <section class="game-shell" id="gameShell" hidden aria-live="polite">
+        <div class="game-topbar">
+          <div class="game-round">
+            <span class="round-kicker">ROUND</span>
+            <strong id="roundNumber">01</strong>
+          </div>
+
+          <div class="scoreboard" aria-label="当前比分">
+            <div class="score-player score-player-a">
+              <span class="score-dot"></span>
+              <span class="score-name" id="scoreNameA">小满</span>
+              <b id="scoreA">0</b>
+            </div>
+            <span class="score-divider">:</span>
+            <div class="score-player score-player-b">
+              <b id="scoreB">0</b>
+              <span class="score-name" id="scoreNameB">阿屿</span>
+              <span class="score-dot"></span>
+            </div>
+          </div>
+
+          <div class="game-actions">
+            <button
+              class="icon-button sound-button"
+              id="soundButton"
+              type="button"
+              aria-label="关闭音效"
+              aria-pressed="true"
+              title="音效开"
+            >
+              <svg class="sound-on-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M4 9.5v5h3.5L12 18V6L7.5 9.5Z" />
+                <path d="M15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a7.8 7.8 0 0 1 0 11" />
+              </svg>
+              <svg class="sound-off-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M4 9.5v5h3.5L12 18V6L7.5 9.5Z" />
+                <path d="m16 9.5 4.5 5M20.5 9.5l-4.5 5" />
+              </svg>
+            </button>
+            <button
+              class="voice-button"
+              id="voiceButton"
+              type="button"
+              aria-label="开启房间语音"
+              title="开启语音"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3Z" />
+                <path d="M5 11v1a7 7 0 0 0 14 0v-1M12 19v3M8 22h8" />
+              </svg>
+              <span>开语音</span>
+            </button>
+            <button class="icon-button" id="quitButton" type="button" aria-label="离开房间">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M6 6l12 12M18 6 6 18" />
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="game-content" id="miniGame"></div>
+      </section>
+    </main>
+
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+    <audio id="remoteAudio" autoplay playsinline aria-label="对方语音"></audio>
+    <script src="./app.js"></script>
+  </body>
+</html>
