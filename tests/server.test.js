@@ -996,6 +996,10 @@ test("whack-a-mole spawns server-side targets and counts one hit per player", as
       3000,
     );
     assert.ok(spawn.hole >= 0 && spawn.hole < 9);
+    assert.ok(
+      spawn.until - spawn.at >= 900 && spawn.until - spawn.at <= 950,
+      `unexpected mole lifetime: ${spawn.until - spawn.at}ms`,
+    );
 
     host.send({ type: "game_input", choice: spawn.hole });
     guest.send({ type: "game_input", choice: spawn.hole });

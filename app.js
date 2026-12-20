@@ -225,12 +225,40 @@ const sounds = {
       gain: 0.06,
     });
   },
-  pop() {
-    tone(520, {
-      duration: 0.07,
+  moleUp(hole = 4) {
+    const base = 330 + (hole % 9) * 18;
+    tone(base, {
+      duration: 0.085,
       type: "triangle",
-      gain: 0.035,
-      slideTo: 760,
+      gain: 0.05,
+      slideTo: base + 210,
+    });
+    tone(base + 420, {
+      start: 0.04,
+      duration: 0.06,
+      type: "sine",
+      gain: 0.025,
+    });
+  },
+  moleHit() {
+    tone(185, {
+      duration: 0.11,
+      type: "sine",
+      gain: 0.11,
+      slideTo: 72,
+    });
+    tone(900, {
+      start: 0.02,
+      duration: 0.09,
+      type: "triangle",
+      gain: 0.055,
+      slideTo: 1320,
+    });
+    tone(1500, {
+      start: 0.055,
+      duration: 0.08,
+      type: "sine",
+      gain: 0.025,
     });
   },
   diceRoll() {
@@ -990,7 +1018,7 @@ function handleServerMessage(message) {
         until: message.until,
       };
       renderMole({ mode: state.mode, game: state.game });
-      sounds.pop();
+      sounds.moleUp(message.hole);
     }
     return;
   }
@@ -1011,8 +1039,8 @@ function handleServerMessage(message) {
       }
       renderMole({ mode: state.mode, game: state.game });
       if (message.player === state.you) {
-        sounds.tap(message.hits[state.you] || 1);
-        vibrate(10);
+        sounds.moleHit();
+        vibrate([12, 20, 16]);
       }
     }
     return;
@@ -1481,11 +1509,6 @@ function renderReadyScreen() {
   const mine = Boolean(readyState.ready[state.you]);
   const other = opponentOf(state.you);
   const mode = readyState.mode;
-  const rules = mode
-    ? Array.isArray(mode.rules) && mode.rules.length
-      ? mode.rules
-      : [mode.description]
-    : [];
   const playerCard = (slot) => {
     const isYou = state.you === slot;
     const ok = Boolean(readyState.ready[slot]);
@@ -1502,9 +1525,9 @@ function renderReadyScreen() {
   };
   const label = mine
     ? both
-      ? "双方已读完规则，马上开始…"
-      : "已读完规则，等待对方准备…"
-    : "我已读完规则，准备";
+      ? "双方已就绪，马上开始…"
+      : "已准备，等待对方…"
+    : "准备";
   const heading = mode
     ? modeHeading(mode)
     : `
@@ -1516,39 +1539,11 @@ function renderReadyScreen() {
         </div>
       </div>
     `;
-  const rulesMarkup = mode
-    ? `
-      <div class="ready-rule-card">
-        <div class="ready-rule-head">
-          <span>本局规则 · HOW TO PLAY</span>
-          <b>第 ${readyState.round} 局 · ${escapeHTML(mode.title)}</b>
-        </div>
-        <ol class="ready-rule-list">
-          ${rules
-            .map(
-              (rule, index) => `
-                <li>
-                  <i>${index + 1}</i>
-                  <span>${escapeHTML(rule)}</span>
-                </li>
-              `,
-            )
-            .join("")}
-        </ol>
-      </div>
-    `
-    : "";
   miniGame.innerHTML = `
     <div class="mode-frame ready-frame">
       ${heading}
-      <div class="playfield">
+      <div class="playfield ready-playfield">
         <div class="ready-field">
-          ${rulesMarkup}
-          <div class="ready-players">
-            ${playerCard("a")}
-            <div class="ready-versus">VS</div>
-            ${playerCard("b")}
-          </div>
           <button
             type="button"
             class="primary-button ready-button ${mine ? "is-waiting" : ""}"
@@ -1562,16 +1557,21 @@ function renderReadyScreen() {
           <div class="field-status ready-footnote">
             ${
               both
-                ? "双方都读完规则并准备，游戏马上开始"
+                ? "双方都准备好了，游戏马上开始"
                 : mine
-                  ? `等待 ${escapeHTML(playerName(other))} 读完规则并点击准备`
-                  : "请先读完上面的规则，确认理解后再点击准备"
+                  ? `等待 ${escapeHTML(playerName(other))} 点击准备`
+                  : "读完上方规则后点击准备，两个人都准备后立即开始"
             }
             <span>${
               mode
                 ? `本局玩法：${escapeHTML(mode.title)} · 双方都准备后立即开始`
                 : "正在准备本局规则"
             }</span>
+          </div>
+          <div class="ready-players">
+            ${playerCard("a")}
+            <div class="ready-versus">VS</div>
+            ${playerCard("b")}
           </div>
         </div>
       </div>

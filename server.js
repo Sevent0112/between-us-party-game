@@ -165,7 +165,7 @@ const MODES = {
     duration: "8 秒乱打",
     rules: [
       "开局有约 2 秒倒计时，随后进入 8 秒打地鼠时间，地鼠会随机从 3×3 共 9 个洞口冒出",
-      "看准后点击自己屏幕上冒头的洞口，每只地鼠只停留约 0.65 秒，两个人各自计分",
+      "看准后点击自己屏幕上冒头的洞口，每只地鼠会停留约 0.95 秒，两个人各自计分",
       "同一只地鼠每人都能敲中一次、各得 1 分；时间结束时敲中更多只地鼠的人获胜，同分按手气判定",
     ],
   },
@@ -2102,7 +2102,8 @@ function spawnMole(room) {
   }
   const id = game.nextId;
   game.nextId += 1;
-  const until = Math.min(now + 650, game.endAt);
+  const lifetime = 950;
+  const until = Math.min(now + lifetime, game.endAt);
   game.active = { id, hole, until };
   game.claims = { a: false, b: false };
   broadcast(room, { type: "mole_spawn", id, hole, until, at: now });
@@ -2117,10 +2118,10 @@ function spawnMole(room) {
         broadcast(room, { type: "mole_hide", id, hole });
       }
     },
-    650,
+    lifetime,
   );
-  const gap = 170 + crypto.randomInt(140);
-  scheduleRoom(room, () => spawnMole(room), 650 + gap);
+  const gap = 140 + crypto.randomInt(120);
+  scheduleRoom(room, () => spawnMole(room), lifetime + gap);
 }
 
 function finishMole(room) {
