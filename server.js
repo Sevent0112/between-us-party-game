@@ -207,6 +207,36 @@ function parseModePool(value) {
 
 const MODE_POOL = parseModePool(process.env.GAME_MODES);
 
+const TURN_URLS = String(process.env.TURN_URLS || "")
+  .split(",")
+  .map((item) => item.trim())
+  .filter(Boolean);
+const ICE_SERVERS = [
+  {
+    urls: [
+      "stun:stun.cloudflare.com:3478",
+      "stun:stun.l.google.com:19302",
+      "stun:stun1.l.google.com:19302",
+    ],
+  },
+];
+if (TURN_URLS.length) {
+  ICE_SERVERS.push({
+    urls: TURN_URLS,
+    username: process.env.TURN_USERNAME || "",
+    credential: process.env.TURN_CREDENTIAL || "",
+  });
+} else {
+  ICE_SERVERS.push({
+    urls: [
+      "turn:openrelay.metered.ca:80",
+      "turn:openrelay.metered.ca:443?transport=tcp",
+    ],
+    username: "openrelayproject",
+    credential: "openrelayproject",
+  });
+}
+
 const RPS_CHOICES = { rock: "石头", scissors: "剪刀", paper: "布" };
 const RPS_BEATS = { rock: "scissors", scissors: "paper", paper: "rock" };
 const COIN_FACES = { heads: "正面", tails: "反面" };
@@ -628,6 +658,20 @@ function sendCurrentState(room, socket) {
       const slot = room.players.a?.socket === socket ? "a" : "b";
       sendBlackjackState(room, slot, socket);
     }
+  } else if (room.phase === "picking" && room.lastResult) {
+    const winner = room.lastResult.winner;
+    const loser = winner === "a" ? "b" : "a";
+    send(socket, {
+      type: "question_picking",
+      round: room.round,
+      winner,
+      loser,
+      scores: room.lastResult.scores,
+      serverTime: Date.now(),
+    });
+    if (room.players[winner]?.socket === socket) {
+      sendQuestionCandidate(room);
+    }
   } else if (room.phase === "result" && room.lastResult) {
     send(socket, {
       type: "game_end",
@@ -698,6 +742,8 @@ function enterReadyPhase(room) {
   room.question = null;
   room.lastResult = null;
   room.pendingResult = null;
+  room.questionDraft = null;
+  room.questionRolls = 0;
   room.nextMode = pickMode(room);
   broadcast(room, readyPayload(room));
   sendRoomState(room);
@@ -741,6 +787,8 @@ function startRound(room) {
   room.phase = "playing";
   room.lastResult = null;
   room.question = null;
+  room.questionDraft = null;
+  room.questionRolls = 0;
   room.pendingResult = null;
   room.readyScheduled = false;
 
@@ -2504,15 +2552,14 @@ function applyGomokuMove(room, slot, index, options = {}) {
   armGomokuTimeout(room);
 }
 
-function showQuestion(room) {
-  if (room.phase !== "result" || !room.lastResult) {
+function publishQuestion(room, question) {
+  if (!room.lastResult) {
     return;
   }
-
-  const question = pickQuestion(room);
-  room.lastQuestion = question.text;
   const winner = room.lastResult.winner;
   const loser = winner === "a" ? "b" : "a";
+  room.lastQuestion = question.text;
+  room.questionDraft = null;
   room.phase = "question";
   room.question = {
     round: room.round,
@@ -2521,17 +2568,64 @@ function showQuestion(room) {
     tag: question.tag,
     text: question.text,
     sharp: Boolean(question.sharp),
+    custom: Boolean(question.custom),
     answer: "",
     rejections: 0,
     swapUsed: false,
     swapRequested: false,
   };
-
   broadcast(room, {
     type: "question",
     ...room.question,
     scores: room.lastResult.scores,
   });
+  sendRoomState(room);
+}
+
+function sendQuestionCandidate(room) {
+  const winner = room.lastResult?.winner;
+  if (!winner || !room.questionDraft) {
+    return;
+  }
+  send(room.players[winner]?.socket, {
+    type: "question_candidate",
+    round: room.round,
+    candidate: { ...room.questionDraft },
+    rolls: room.questionRolls,
+  });
+}
+
+function rollQuestionCandidate(room) {
+  const question = pickQuestion(room);
+  room.questionDraft = {
+    tag: question.tag,
+    text: question.text,
+    sharp: Boolean(question.sharp),
+  };
+  room.lastQuestion = question.text;
+  room.questionRolls += 1;
+  return room.questionDraft;
+}
+
+function showQuestion(room) {
+  if (room.phase !== "result" || !room.lastResult) {
+    return;
+  }
+  const winner = room.lastResult.winner;
+  const loser = winner === "a" ? "b" : "a";
+  room.phase = "picking";
+  room.question = null;
+  room.questionRolls = 0;
+  rollQuestionCandidate(room);
+  broadcast(room, {
+    type: "question_picking",
+    round: room.round,
+    winner,
+    loser,
+    scores: room.lastResult.scores,
+    at: Date.now(),
+  });
+  sendQuestionCandidate(room);
   sendRoomState(room);
 }
 
@@ -2766,6 +2860,8 @@ function resetRoomToWaiting(room, remainingSlot) {
   room.readyScheduled = false;
   room.pendingResult = null;
   room.nextMode = null;
+  room.questionDraft = null;
+  room.questionRolls = 0;
   if (room.players[remainingSlot]) {
     room.players[remainingSlot].score = 0;
   }
@@ -2829,6 +2925,8 @@ function handleMessage(socket, message) {
       readyScheduled: false,
       pendingResult: null,
       nextMode: null,
+      questionDraft: null,
+      questionRolls: 0,
       createdAt: Date.now(),
       emptySince: null,
     };
@@ -2919,6 +3017,49 @@ function handleMessage(socket, message) {
 
   if (message.type === "game_input") {
     handleGameInput(room, slot, message);
+    return;
+  }
+
+  const isQuestionPicker =
+    room.phase === "picking" &&
+    room.lastResult?.winner === slot &&
+    Boolean(room.questionDraft);
+
+  if (message.type === "roll_question") {
+    if (!isQuestionPicker) {
+      return;
+    }
+    rollQuestionCandidate(room);
+    sendQuestionCandidate(room);
+    return;
+  }
+
+  if (message.type === "confirm_question") {
+    if (!isQuestionPicker) {
+      return;
+    }
+    publishQuestion(room, room.questionDraft);
+    return;
+  }
+
+  if (message.type === "custom_question") {
+    if (!isQuestionPicker) {
+      return;
+    }
+    const text = String(message.text || "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 80);
+    if (text.length < 2) {
+      sendError(socket, "问题至少写两个字哦。");
+      return;
+    }
+    publishQuestion(room, {
+      tag: "自定义",
+      text,
+      sharp: false,
+      custom: true,
+    });
     return;
   }
 
@@ -3162,6 +3303,18 @@ const server = http.createServer((request, response) => {
     requestPath = decodeURIComponent((request.url || "/").split("?")[0]);
   } catch {
     sendText(response, 400, "Bad request");
+    return;
+  }
+
+  if (requestPath === "/ice-config") {
+    const body = JSON.stringify({ iceServers: ICE_SERVERS });
+    response.writeHead(200, {
+      ...SECURITY_HEADERS,
+      "Content-Type": "application/json; charset=utf-8",
+      "Content-Length": Buffer.byteLength(body),
+      "Cache-Control": "no-store",
+    });
+    response.end(request.method === "HEAD" ? undefined : body);
     return;
   }
 

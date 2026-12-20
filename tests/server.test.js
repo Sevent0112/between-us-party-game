@@ -134,7 +134,7 @@ function connectClient(port, label) {
     socket.once("error", reject);
   });
 
-  return { socket, open, waitFor, send, close: () => socket.close() };
+  return { socket, inbox, open, waitFor, send, close: () => socket.close() };
 }
 
 async function openPair(port) {
@@ -197,6 +197,29 @@ async function startFirstRound(host, guest) {
   return readyUpBoth(host, guest, 1);
 }
 
+async function revealQuestion(host, guest, winner, roundNumber) {
+  const winnerClient = winner === "a" ? host : guest;
+  const picking = await winnerClient.waitFor(
+    (message) =>
+      message.type === "question_picking" && message.round === roundNumber,
+    9000,
+  );
+  const candidate = await winnerClient.waitFor(
+    (message) =>
+      message.type === "question_candidate" && message.round === roundNumber,
+    5000,
+  );
+  assert.ok(candidate.candidate.text);
+  winnerClient.send({ type: "confirm_question" });
+  const question = await host.waitFor(
+    (message) => message.type === "question" && message.round === roundNumber,
+    5000,
+  );
+  assert.equal(question.text, candidate.candidate.text);
+  assert.equal(question.winner, winner);
+  return { picking, candidate, question };
+}
+
 test("serves only whitelisted assets and survives malformed requests", async () => {
   const { child, port } = await startServer();
   try {
@@ -235,6 +258,16 @@ test("serves only whitelisted assets and survives malformed requests", async () 
     const post = await request(port, "/", "POST");
     assert.equal(post.status, 405);
     assert.equal(post.headers.allow, "GET, HEAD");
+
+    const iceConfig = await request(port, "/ice-config");
+    assert.equal(iceConfig.status, 200);
+    const iceBody = JSON.parse(iceConfig.body);
+    assert.ok(Array.isArray(iceBody.iceServers));
+    const iceUrls = iceBody.iceServers.flatMap((server) =>
+      Array.isArray(server.urls) ? server.urls : [server.urls],
+    );
+    assert.ok(iceUrls.some((url) => url.startsWith("stun:")));
+    assert.ok(iceUrls.some((url) => url.startsWith("turn:")));
 
     const malformed = await request(port, "/%E0%A4%A");
     assert.equal(malformed.status, 400);
@@ -300,9 +333,7 @@ test("plays a round, syncs answers, and lets a new guest reclaim a dropped seat"
     assert.equal(ended.winner, "a");
     assert.equal(ended.scores.a, 1);
 
-    const question = await host.waitFor(
-      (message) => message.type === "question",
-    );
+    const { question } = await revealQuestion(host, guest, ended.winner, 1);
     assert.equal(question.loser, "b");
 
     host.send({ type: "submit_answer", answer: "赢家不该回答" });
@@ -432,7 +463,7 @@ test("ignores a tap flood instead of trusting client-side throttling", async () 
     assert.equal(guestTaps, 0);
     assert.equal(ended.winner, "a");
 
-    await host.waitFor((message) => message.type === "question", 5000);
+    await host.waitFor((message) => message.type === "question_picking", 5000);
   } finally {
     for (const client of clients) {
       try {
@@ -737,13 +768,15 @@ test("mode history avoids repeats within the recent window", async () => {
         guest.send({ type: "game_input", choice: "tails" });
       }
 
-      await host.waitFor(
+      const ended = await host.waitFor(
         (message) => message.type === "game_end",
         6000,
       );
-      const question = await host.waitFor(
-        (message) => message.type === "question",
-        6000,
+      const { question } = await revealQuestion(
+        host,
+        guest,
+        ended.winner,
+        roundNumber,
       );
       const loser = question.loser === "a" ? host : guest;
       const winner = question.winner === "a" ? host : guest;
@@ -1154,10 +1187,8 @@ test("winner can review a spoken answer directly without waiting for text", asyn
     await startFirstRound(host, guest);
     await host.waitFor((message) => message.type === "reaction_signal");
     host.send({ type: "game_input" });
-    await host.waitFor((message) => message.type === "game_end");
-    const question = await host.waitFor(
-      (message) => message.type === "question" && message.round === 1,
-    );
+    const ended = await host.waitFor((message) => message.type === "game_end");
+    const { question } = await revealQuestion(host, guest, ended.winner, 1);
     assert.equal(question.winner, "a");
     assert.equal(question.answer, "");
 
@@ -1205,10 +1236,8 @@ test("loser can request one question swap and the winner decides", async () => {
     await startFirstRound(host, guest);
     await host.waitFor((message) => message.type === "reaction_signal");
     host.send({ type: "game_input" });
-    await host.waitFor((message) => message.type === "game_end");
-    const question = await host.waitFor(
-      (message) => message.type === "question" && message.round === 1,
-    );
+    const ended = await host.waitFor((message) => message.type === "game_end");
+    const { question } = await revealQuestion(host, guest, ended.winner, 1);
     assert.equal(question.loser, "b");
     assert.equal(question.swapUsed, false);
     assert.equal(question.swapRequested, false);
@@ -1261,9 +1290,14 @@ test("loser can request one question swap and the winner decides", async () => {
     await readyUpBoth(host, guest, 2);
     await host.waitFor((message) => message.type === "reaction_signal");
     host.send({ type: "game_input" });
-    await host.waitFor((message) => message.type === "game_end");
-    const secondQuestion = await host.waitFor(
-      (message) => message.type === "question" && message.round === 2,
+    const endedSecond = await host.waitFor(
+      (message) => message.type === "game_end",
+    );
+    const { question: secondQuestion } = await revealQuestion(
+      host,
+      guest,
+      endedSecond.winner,
+      2,
     );
 
     guest.send({ type: "request_swap" });
@@ -1282,6 +1316,83 @@ test("loser can request one question swap and the winner decides", async () => {
         message.type === "answer_submitted" && message.round === 2,
     );
     assert.equal(continued.answer, "被拒绝换题后继续回答原题。");
+  } finally {
+    for (const client of clients) {
+      try {
+        client.close();
+      } catch {}
+    }
+    await stopServer(child);
+  }
+});
+
+test("winner can reroll question candidates and submit a custom question", async () => {
+  const { child, port } = await startServer({ GAME_MODES: "reaction" });
+  const clients = [];
+  try {
+    const { host, guest } = await openPair(port);
+    clients.push(host, guest);
+
+    await startFirstRound(host, guest);
+    await host.waitFor((message) => message.type === "reaction_signal");
+    host.send({ type: "game_input" });
+    const ended = await host.waitFor((message) => message.type === "game_end");
+    assert.equal(ended.winner, "a");
+
+    const picking = await host.waitFor(
+      (message) => message.type === "question_picking",
+    );
+    assert.equal(picking.winner, "a");
+    await guest.waitFor((message) => message.type === "question_picking");
+    const first = await host.waitFor(
+      (message) => message.type === "question_candidate",
+    );
+    assert.equal(first.rolls, 1);
+    assert.ok(first.candidate.text);
+    const texts = new Set([first.candidate.text]);
+    assert.equal(
+      guest.inbox.some((message) => message.type === "question_candidate"),
+      false,
+    );
+
+    for (let rolls = 2; rolls <= 6; rolls += 1) {
+      host.send({ type: "roll_question" });
+      const next = await host.waitFor(
+        (message) =>
+          message.type === "question_candidate" && message.rolls === rolls,
+      );
+      assert.ok(next.candidate.text);
+      assert.equal(texts.has(next.candidate.text), false);
+      texts.add(next.candidate.text);
+    }
+    assert.equal(
+      guest.inbox.some((message) => message.type === "question_candidate"),
+      false,
+    );
+
+    host.send({ type: "custom_question", text: " a " });
+    const tooShort = await host.waitFor(
+      (message) => message.type === "error",
+    );
+    assert.match(tooShort.message, /至少写两个字/);
+
+    const customText = "如果明天只有我们两个人，你最想一起做什么？";
+    host.send({ type: "custom_question", text: `  ${customText}  ` });
+    const published = await host.waitFor(
+      (message) => message.type === "question" && message.round === 1,
+    );
+    assert.equal(published.text, customText);
+    assert.equal(published.tag, "自定义");
+    assert.equal(published.custom, true);
+    assert.equal(published.sharp, false);
+    const guestPublished = await guest.waitFor(
+      (message) => message.type === "question" && message.round === 1,
+    );
+    assert.equal(guestPublished.text, customText);
+    assert.equal(
+      guest.inbox.some((message) => message.type === "question_candidate"),
+      false,
+    );
   } finally {
     for (const client of clients) {
       try {

@@ -5391,12 +5391,23 @@ kbd {
 
 .gomoku-field {
   width: 100%;
-  max-width: 600px;
+  max-width: 840px;
   margin: 0 auto;
+}
+
+.gomoku-mode {
+  padding-right: clamp(12px, 2vw, 22px);
+  padding-left: clamp(12px, 2vw, 22px);
+}
+
+.gomoku-mode .playfield {
+  padding-top: 18px;
 }
 
 .gomoku-board {
   display: grid;
+  width: 100%;
+  margin: 0 auto;
   aspect-ratio: 1;
   grid-template-columns: repeat(11, minmax(0, 1fr));
   gap: 0;
@@ -6080,6 +6091,112 @@ kbd {
 
   .swap-layout .review-actions {
     grid-template-columns: 1fr;
+  }
+}
+
+/* Winner question picker */
+
+.picker-question {
+  display: flex;
+  min-height: 150px;
+  align-items: center;
+  margin: 22px 0 10px;
+  padding: 24px;
+  border: 1px solid rgba(21, 47, 60, 0.1);
+  border-radius: 17px;
+  background: rgba(255, 255, 255, 0.55);
+  font-family: var(--serif);
+  font-size: clamp(23px, 2.6vw, 32px);
+  line-height: 1.55;
+}
+
+.picker-meta {
+  margin-bottom: 14px;
+  color: var(--muted);
+  font-size: 10px;
+  text-align: right;
+}
+
+.picker-actions {
+  display: grid;
+  grid-template-columns: 1.1fr 0.9fr;
+  gap: 10px;
+}
+
+.picker-actions .punish-button {
+  width: 100%;
+}
+
+.picker-actions .review-reject-button {
+  min-height: 54px;
+}
+
+.picker-custom {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px dashed rgba(21, 47, 60, 0.16);
+}
+
+.picker-custom label {
+  display: block;
+  margin-bottom: 9px;
+  color: var(--ink-soft);
+  font-family: var(--serif);
+  font-size: 12px;
+}
+
+.picker-custom-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 9px;
+}
+
+.picker-custom input {
+  min-height: 48px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: rgba(255, 255, 255, 0.72);
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.picker-custom input:focus {
+  border-color: rgba(239, 100, 70, 0.45);
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(239, 100, 70, 0.12);
+}
+
+.picker-custom-submit {
+  min-height: 48px;
+  padding: 0 16px;
+  border-style: solid;
+}
+
+.picker-wait {
+  flex: 1;
+  margin-top: 22px;
+}
+
+@media (max-width: 560px) {
+  .picker-question {
+    min-height: 120px;
+    margin-top: 16px;
+    padding: 18px 15px;
+    font-size: 21px;
+  }
+
+  .picker-actions,
+  .picker-custom-row {
+    grid-template-columns: 1fr;
+  }
+
+  .picker-custom-submit {
+    min-height: 44px;
+  }
+
+  .picker-layout .verdict-panel h2 {
+    font-size: 28px;
   }
 }
 

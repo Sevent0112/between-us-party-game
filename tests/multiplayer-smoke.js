@@ -232,12 +232,23 @@ async function run() {
   assert.ok(end.winner === "a" || end.winner === "b");
   assert.ok(end.scores.a + end.scores.b >= 1);
 
-  const question = await host.waitFor(
-    (message) => message.type === "question",
+  const winner = end.winner === "a" ? host : guest;
+  const picking = await winner.waitFor(
+    (message) => message.type === "question_picking",
+    6000,
+  );
+  assert.ok(picking.winner === end.winner);
+  const candidate = await winner.waitFor(
+    (message) => message.type === "question_candidate",
     5000,
   );
+  assert.ok(candidate.candidate.text);
+  winner.send({ type: "confirm_question" });
+  const question = await host.waitFor(
+    (message) => message.type === "question",
+    6000,
+  );
   const loser = question.loser === "a" ? host : guest;
-  const winner = question.winner === "a" ? host : guest;
   loser.send({ type: "submit_answer", answer: "这是联机流程测试回答。" });
   const submitted = await guest.waitFor(
     (message) => message.type === "answer_submitted",

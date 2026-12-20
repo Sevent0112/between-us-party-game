@@ -46,6 +46,16 @@ const MEMORY_LIGHTS = [
   { label: "圆", glyph: "●", tone: "green" },
 ];
 
+const DEFAULT_ICE_SERVERS = [
+  {
+    urls: [
+      "stun:stun.cloudflare.com:3478",
+      "stun:stun.l.google.com:19302",
+      "stun:stun1.l.google.com:19302",
+    ],
+  },
+];
+
 function readStoredFlag(key, fallback) {
   try {
     const value = window.localStorage.getItem(key);
@@ -75,6 +85,7 @@ const state = {
   mode: null,
   game: null,
   question: null,
+  questionPick: null,
   ready: null,
   readyDemoTimer: null,
   pendingChoice: null,
@@ -98,6 +109,11 @@ const state = {
     connected: false,
     muted: false,
     offering: false,
+    iceServers: null,
+    retryTimer: null,
+    connectTimer: null,
+    retryCount: 0,
+    everConnected: false,
   },
   sound: {
     enabled: readStoredFlag("between-us-sound", "on") !== "off",
@@ -498,6 +514,7 @@ function handleServerMessage(message) {
     if (message.status === "waiting") {
       state.game = null;
       state.question = null;
+      state.questionPick = null;
       state.ready = null;
       stopReadyDemo();
       stopAnimation();
@@ -535,6 +552,7 @@ function handleServerMessage(message) {
     }
     state.game = null;
     state.question = null;
+    state.questionPick = null;
     state.blackjack = null;
     stopAnimation();
     stopDiceRoller();
@@ -1139,8 +1157,41 @@ function handleServerMessage(message) {
     return;
   }
 
+  if (message.type === "question_picking") {
+    state.questionPick = {
+      round: message.round,
+      winner: message.winner,
+      loser: message.loser,
+      scores: message.scores,
+      candidate: null,
+      rolls: 0,
+    };
+    state.question = null;
+    state.game = null;
+    state.blackjack = null;
+    stopReadyDemo();
+    stopAnimation();
+    stopDiceRoller();
+    updateRoomHeader();
+    renderQuestionPicker();
+    sounds.question();
+    return;
+  }
+
+  if (message.type === "question_candidate") {
+    if (state.questionPick && state.questionPick.round === message.round) {
+      state.questionPick.candidate = message.candidate;
+      state.questionPick.rolls = message.rolls || state.questionPick.rolls;
+      renderQuestionPicker();
+      sounds.lock();
+      vibrate(6);
+    }
+    return;
+  }
+
   if (message.type === "question") {
     state.question = message;
+    state.questionPick = null;
     state.game = null;
     state.pendingChoice = null;
     stopAnimation();
@@ -1264,7 +1315,9 @@ function handleServerMessage(message) {
       clearSession();
     }
     showToast(message.message, 2800);
-    if (state.room?.status === "answer_submitted" && state.question?.answer) {
+    if (state.questionPick && !state.question) {
+      renderQuestionPicker();
+    } else if (state.room?.status === "answer_submitted" && state.question?.answer) {
       renderAnswerSubmitted({
         round: state.question.round,
         answer: state.question.answer,
@@ -1976,6 +2029,7 @@ function beginRound(message) {
   state.game = { ...message.game };
   state.mode = message.mode;
   state.question = null;
+  state.questionPick = null;
   state.ready = null;
   state.pendingChoice = null;
   state.quizPicks = { a: null, b: null };
@@ -3427,7 +3481,7 @@ function renderGomoku(message) {
     sub = `你执${myMark}子，对方超过 15 秒未落子会由系统代下一手`;
   }
   miniGame.innerHTML = `
-    <div class="mode-frame">
+    <div class="mode-frame gomoku-mode">
       ${modeHeading(message.mode)}
       <div class="playfield">
         <div class="gomoku-field">
@@ -3497,6 +3551,183 @@ function questionVerdictText() {
           ? `你已经把 ${loserName} 的回答退回了一次，现在等对方重新作答，这次需要接受。`
           : `这张真心话交给 ${loserName}。对方可以直接用语音回答；你满意就点「满意 · 进入下一局」。`,
   };
+}
+
+function renderQuestionPicker() {
+  const pick = state.questionPick;
+  if (!pick) {
+    return;
+  }
+  const isWinner = state.you === pick.winner;
+  if (!isWinner) {
+    miniGame.innerHTML = `
+      <div class="question-layout picker-wait-layout">
+        <aside class="verdict-panel">
+          <span class="verdict-kicker">ROUND ${String(pick.round).padStart(2, "0")} · PICKING A QUESTION</span>
+          <div class="verdict-heart" aria-hidden="true">
+            <svg viewBox="0 0 64 58">
+              <path d="M32 53C24.2 45.9 8 33.8 8 19.5 8 10.8 14.2 5 22.1 5c4.2 0 8 2.1 9.9 5.6C33.9 7.1 37.7 5 41.9 5 49.8 5 56 10.8 56 19.5 56 33.8 39.8 45.9 32 53Z"/>
+            </svg>
+          </div>
+          <div>
+            <h2>${escapeHTML(playerName(pick.winner))} 正在挑选问题</h2>
+            <p>这一题由本局获胜方来出。对方可以一直随机抽题，直到抽到想问的问题，也可以自己写一个问题。</p>
+          </div>
+          <div class="verdict-bottom"><i></i><span>题目确认后才会显示在这里，先休息一下</span></div>
+        </aside>
+        <section class="question-card picker-wait-card">
+          <div class="question-top">
+            <span class="question-label">QUESTION INCOMING · 等待出题</span>
+            <span class="question-tag">准备中</span>
+          </div>
+          <div class="remote-answer-wait picker-wait">
+            <span class="waiting-pulse"></span>
+            <p>等待 ${escapeHTML(playerName(pick.winner))} 选定问题…</p>
+            <small>对方可以反复随机抽题或自己输入，选定后会立刻展示给你；准备好后用语音回答就好。</small>
+          </div>
+        </section>
+      </div>
+    `;
+    setMiniGameActions(null, null);
+    return;
+  }
+  const candidate = pick.candidate;
+  const sharp = Boolean(candidate?.sharp);
+  miniGame.innerHTML = `
+    <div class="question-layout picker-layout ${sharp ? "is-sharp" : ""}">
+      <aside class="verdict-panel">
+        <span class="verdict-kicker">ROUND ${String(pick.round).padStart(2, "0")} · YOUR QUESTION</span>
+        <div class="verdict-heart" aria-hidden="true">
+          <svg viewBox="0 0 64 58">
+            <path d="M32 53C24.2 45.9 8 33.8 8 19.5 8 10.8 14.2 5 22.1 5c4.2 0 8 2.1 9.9 5.6C33.9 7.1 37.7 5 41.9 5 49.8 5 56 10.8 56 19.5 56 33.8 39.8 45.9 32 53Z"/>
+          </svg>
+        </div>
+        <div>
+          <h2>这一局，你来出题。</h2>
+          <p>可以一直随机抽题，直到抽到想问的问题；也可以自己写一个问题。只有你能看到候选题，确认后才会展示给对方。</p>
+        </div>
+        <div class="verdict-bottom"><i></i><span>对方正在等你出题 · 题目确认后就可以用语音回答</span></div>
+      </aside>
+      <section class="question-card picker-card">
+        <div class="question-top">
+          <span class="question-label">PICK A QUESTION · 挑选题目</span>
+          <span class="question-tag">${candidate ? escapeHTML(candidate.tag) : "抽题中"}</span>
+        </div>
+        ${
+          sharp
+            ? '<div class="sharp-note"><b>SHARP</b> 这是一道比较尖锐的题，确定要问对方吗？</div>'
+            : ""
+        }
+        <div class="picker-question" id="pickerQuestion">${
+          candidate ? escapeHTML(candidate.text) : "正在随机抽题…"
+        }</div>
+        ${
+          candidate
+            ? `
+              <div class="picker-meta">已随机抽 ${pick.rolls || 1} 题 · 可以继续 roll 到满意为止</div>
+              <div class="picker-actions">
+                <button class="punish-button picker-confirm" type="button" data-action="confirm-question">
+                  <span>就这道题，问 TA</span>
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h13M13 6l6 6-6 6"/></svg>
+                </button>
+                <button class="review-reject-button picker-roll" type="button" data-action="roll-question">
+                  <span>再随机抽一题</span>
+                  <small>可以一直 roll 到满意</small>
+                </button>
+              </div>
+            `
+            : ""
+        }
+        <div class="picker-custom">
+          <label for="customQuestionInput">或者，自己写一个想问的问题</label>
+          <div class="picker-custom-row">
+            <input
+              id="customQuestionInput"
+              type="text"
+              maxlength="80"
+              placeholder="写下你想问 TA 的问题…"
+              autocomplete="off"
+            />
+            <button class="swap-button picker-custom-submit" type="button" data-action="submit-custom-question">
+              <span>用这个问题</span>
+              <small>直接展示给对方回答</small>
+            </button>
+          </div>
+        </div>
+      </section>
+    </div>
+  `;
+  setMiniGameActions(null, null);
+  const input = miniGame.querySelector("#customQuestionInput");
+  input?.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      submitCustomQuestionFromUi();
+    }
+  });
+}
+
+function confirmQuestionFromUi() {
+  if (
+    !state.questionPick ||
+    state.questionPick.winner !== state.you ||
+    !state.questionPick.candidate
+  ) {
+    return;
+  }
+  const button = miniGame.querySelector(".picker-confirm");
+  if (!button || button.disabled) {
+    return;
+  }
+  button.disabled = true;
+  button.querySelector("span").textContent = "正在发送题目…";
+  sounds.lock();
+  vibrate(8);
+  send({ type: "confirm_question" });
+}
+
+function rollQuestionFromUi() {
+  if (!state.questionPick || state.questionPick.winner !== state.you) {
+    return;
+  }
+  const button = miniGame.querySelector(".picker-roll");
+  if (!button || button.disabled) {
+    return;
+  }
+  button.disabled = true;
+  const confirm = miniGame.querySelector(".picker-confirm");
+  if (confirm) {
+    confirm.disabled = true;
+  }
+  button.querySelector("span").textContent = "正在抽题…";
+  sounds.lock();
+  send({ type: "roll_question" });
+}
+
+function submitCustomQuestionFromUi() {
+  if (!state.questionPick || state.questionPick.winner !== state.you) {
+    return;
+  }
+  const input = miniGame.querySelector("#customQuestionInput");
+  const text = String(input?.value || "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (text.length < 2) {
+    showToast("问题至少写两个字哦");
+    input?.focus();
+    return;
+  }
+  const button = miniGame.querySelector(".picker-custom-submit");
+  if (button?.disabled) {
+    return;
+  }
+  if (button) {
+    button.disabled = true;
+    button.querySelector("span").textContent = "正在发送…";
+  }
+  sounds.lock();
+  vibrate(8);
+  send({ type: "custom_question", text });
 }
 
 function renderQuestion() {
@@ -3898,6 +4129,8 @@ async function enableVoice() {
     });
     state.voice.localStream = stream;
     state.voice.muted = false;
+    state.voice.everConnected = false;
+    await loadIceServers();
     ensurePeerConnection();
     send({ type: "voice_ready" });
     showToast("语音已开启，正在等对方");
@@ -3917,13 +4150,109 @@ async function enableVoice() {
   }
 }
 
+async function loadIceServers() {
+  if (Array.isArray(state.voice.iceServers) && state.voice.iceServers.length) {
+    return state.voice.iceServers;
+  }
+  try {
+    const response = await fetch("./ice-config", { cache: "no-store" });
+    if (response.ok) {
+      const data = await response.json();
+      if (Array.isArray(data.iceServers) && data.iceServers.length) {
+        state.voice.iceServers = data.iceServers;
+        return data.iceServers;
+      }
+    }
+  } catch {
+    // Fall back to built-in STUN servers when the config endpoint is unavailable.
+  }
+  state.voice.iceServers = DEFAULT_ICE_SERVERS;
+  return DEFAULT_ICE_SERVERS;
+}
+
+function clearVoiceTimers() {
+  if (state.voice.retryTimer) {
+    window.clearTimeout(state.voice.retryTimer);
+    state.voice.retryTimer = null;
+  }
+  if (state.voice.connectTimer) {
+    window.clearTimeout(state.voice.connectTimer);
+    state.voice.connectTimer = null;
+  }
+}
+
+function resetVoicePeer() {
+  clearVoiceTimers();
+  const peer = state.voice.peer;
+  state.voice.peer = null;
+  if (peer) {
+    try {
+      peer.close();
+    } catch {
+      // Ignore a peer that is already closed.
+    }
+  }
+  state.voice.pendingCandidates = [];
+  state.voice.connected = false;
+  state.voice.offering = false;
+  remoteAudio.srcObject = null;
+}
+
+function scheduleVoiceRetry() {
+  if (
+    !state.voice.localStream ||
+    !state.voicePresence.a ||
+    !state.voicePresence.b ||
+    state.voice.connected ||
+    state.voice.retryTimer
+  ) {
+    return;
+  }
+  const delay = Math.min(1400 + state.voice.retryCount * 700, 4500);
+  state.voice.retryCount += 1;
+  updateVoiceUI();
+  state.voice.retryTimer = window.setTimeout(() => {
+    state.voice.retryTimer = null;
+    if (
+      !state.voice.localStream ||
+      !state.voicePresence.a ||
+      !state.voicePresence.b ||
+      state.voice.connected
+    ) {
+      return;
+    }
+    if (state.you === "a") {
+      maybeStartVoiceOffer(true);
+    }
+  }, delay);
+}
+
+function handleVoiceConnected() {
+  clearVoiceTimers();
+  state.voice.retryCount = 0;
+  const wasConnected = state.voice.connected;
+  state.voice.connected = true;
+  updateVoiceUI();
+  if (!state.voice.everConnected) {
+    state.voice.everConnected = true;
+    showToast("语音已连接");
+  } else if (!wasConnected) {
+    showToast("语音已重新连接");
+  }
+  if (state.room?.status === "waiting") {
+    renderLobby();
+  }
+}
+
 function ensurePeerConnection() {
   if (state.voice.peer) {
     return state.voice.peer;
   }
-  const peer = new RTCPeerConnection({
-    iceServers: [{ urls: "stun:stun.l.google.com:19302" }],
-  });
+  const iceServers =
+    Array.isArray(state.voice.iceServers) && state.voice.iceServers.length
+      ? state.voice.iceServers
+      : DEFAULT_ICE_SERVERS;
+  const peer = new RTCPeerConnection({ iceServers, iceCandidatePoolSize: 4 });
   state.voice.peer = peer;
   state.voice.pendingCandidates = [];
 
@@ -3931,6 +4260,9 @@ function ensurePeerConnection() {
   localStream?.getTracks().forEach((track) => peer.addTrack(track, localStream));
 
   peer.addEventListener("icecandidate", (event) => {
+    if (state.voice.peer !== peer) {
+      return;
+    }
     if (event.candidate) {
       send({
         type: "voice_signal",
@@ -3940,33 +4272,57 @@ function ensurePeerConnection() {
   });
 
   peer.addEventListener("track", (event) => {
+    if (state.voice.peer !== peer) {
+      return;
+    }
     const [stream] = event.streams;
+    if (!stream) {
+      return;
+    }
     remoteAudio.srcObject = stream;
     remoteAudio.play().catch(() => {
       showToast("语音已连接，若没有声音请点一下页面");
     });
-    state.voice.connected = true;
-    updateVoiceUI();
+    handleVoiceConnected();
   });
 
   peer.addEventListener("connectionstatechange", () => {
-    state.voice.connected =
+    if (state.voice.peer !== peer) {
+      return;
+    }
+    const connected =
       peer.connectionState === "connected" ||
       peer.iceConnectionState === "connected";
-    if (["failed", "disconnected", "closed"].includes(peer.connectionState)) {
-      state.voice.connected = false;
+    if (connected) {
+      handleVoiceConnected();
+      return;
     }
-    updateVoiceUI();
+    const problem =
+      ["failed", "disconnected", "closed"].includes(peer.connectionState) ||
+      ["failed", "disconnected"].includes(peer.iceConnectionState);
+    if (problem) {
+      if (state.voice.connected) {
+        state.voice.connected = false;
+        updateVoiceUI();
+        if (state.room?.status === "waiting") {
+          renderLobby();
+        }
+      }
+      scheduleVoiceRetry();
+    }
   });
   return peer;
 }
 
-async function maybeStartVoiceOffer() {
+async function maybeStartVoiceOffer(forceRestart = false) {
   if (state.you !== "a" || !state.voice.localStream) {
     return;
   }
   if (!state.voicePresence.a || !state.voicePresence.b) {
     return;
+  }
+  if (forceRestart) {
+    resetVoicePeer();
   }
   const peer = ensurePeerConnection();
   if (
@@ -3979,13 +4335,37 @@ async function maybeStartVoiceOffer() {
   state.voice.offering = true;
   try {
     const offer = await peer.createOffer();
+    if (state.voice.peer !== peer) {
+      return;
+    }
     await peer.setLocalDescription(offer);
+    if (state.voice.peer !== peer) {
+      return;
+    }
     send({
       type: "voice_signal",
-      payload: { kind: "offer", description: peer.localDescription },
+      payload: {
+        kind: "offer",
+        description: peer.localDescription,
+        restart: Boolean(forceRestart),
+      },
     });
+    window.clearTimeout(state.voice.connectTimer);
+    state.voice.connectTimer = window.setTimeout(() => {
+      state.voice.connectTimer = null;
+      if (
+        state.voice.peer === peer &&
+        !state.voice.connected &&
+        state.voicePresence.a &&
+        state.voicePresence.b
+      ) {
+        scheduleVoiceRetry();
+      }
+    }, 6000);
   } catch {
-    showToast("语音连接建立失败，请重新开启语音");
+    if (state.voice.peer === peer) {
+      scheduleVoiceRetry();
+    }
   } finally {
     state.voice.offering = false;
   }
@@ -3995,30 +4375,47 @@ async function handleVoiceSignal(payload) {
   if (!payload || !state.voice.localStream) {
     return;
   }
-  const peer = ensurePeerConnection();
-
   try {
     if (payload.kind === "offer") {
+      if (payload.restart) {
+        resetVoicePeer();
+      }
+      const peer = ensurePeerConnection();
       await peer.setRemoteDescription(payload.description);
       await flushVoiceCandidates();
       const answer = await peer.createAnswer();
       await peer.setLocalDescription(answer);
       send({
         type: "voice_signal",
-        payload: { kind: "answer", description: peer.localDescription },
+        payload: {
+          kind: "answer",
+          description: peer.localDescription,
+          restart: Boolean(payload.restart),
+        },
       });
     } else if (payload.kind === "answer") {
+      const peer = ensurePeerConnection();
+      if (state.voice.peer !== peer || peer.signalingState !== "have-local-offer") {
+        return;
+      }
       await peer.setRemoteDescription(payload.description);
       await flushVoiceCandidates();
     } else if (payload.kind === "candidate") {
-      if (peer.remoteDescription) {
-        await peer.addIceCandidate(payload.candidate);
-      } else {
-        state.voice.pendingCandidates.push(payload.candidate);
+      const peer = ensurePeerConnection();
+      try {
+        if (peer.remoteDescription) {
+          await peer.addIceCandidate(payload.candidate);
+        } else {
+          state.voice.pendingCandidates.push(payload.candidate);
+        }
+      } catch {
+        // A single stale ICE candidate should not tear down a call.
       }
     }
   } catch {
-    showToast("语音信令异常，请重新开启语音");
+    if (state.you === "a") {
+      scheduleVoiceRetry();
+    }
   }
 }
 
@@ -4039,10 +4436,20 @@ function closePeerConnection(sendLeave = false) {
   if (sendLeave) {
     send({ type: "voice_leave" });
   }
-  state.voice.peer?.close();
+  clearVoiceTimers();
+  const peer = state.voice.peer;
   state.voice.peer = null;
+  if (peer) {
+    try {
+      peer.close();
+    } catch {
+      // Ignore a peer that is already closed.
+    }
+  }
   state.voice.pendingCandidates = [];
   state.voice.connected = false;
+  state.voice.offering = false;
+  state.voice.retryCount = 0;
   remoteAudio.srcObject = null;
   updateVoiceUI();
 }
@@ -4052,6 +4459,8 @@ function stopVoice(sendLeave = true) {
   state.voice.localStream?.getTracks().forEach((track) => track.stop());
   state.voice.localStream = null;
   state.voice.muted = false;
+  state.voice.retryCount = 0;
+  state.voice.everConnected = false;
   updateVoiceUI();
 }
 
@@ -4062,11 +4471,17 @@ function voiceActionText() {
 }
 
 function voicePromptText() {
-  if (!state.voice.localStream) return "边玩边聊，不用切出去";
+  const other = state.you === "a" ? "b" : "a";
+  const otherReady = Boolean(state.voicePresence[other]);
+  if (!state.voice.localStream) {
+    return otherReady ? "对方已开启语音，点击麦克风加入" : "边玩边聊，不用切出去";
+  }
   if (state.voice.muted) return "你已静音";
   if (state.voice.connected) return "双人语音已连接";
-  const other = state.you === "a" ? "b" : "a";
-  return state.voicePresence[other] ? "正在建立语音连接" : "等对方也开启语音";
+  if (!otherReady) return "等对方也开启语音";
+  return state.voice.retryCount > 1
+    ? "网络较复杂，正在重试连接语音…"
+    : "正在建立语音连接…";
 }
 
 function updateVoiceUI() {
@@ -4082,14 +4497,16 @@ function updateVoiceUI() {
       ? "已静音"
       : state.voice.connected
         ? "语音中"
-        : "语音等待"
+        : "连接中"
     : "开语音";
   voiceButton.setAttribute(
     "aria-label",
     state.voice.localStream
       ? state.voice.muted
         ? "取消麦克风静音"
-        : "麦克风静音"
+        : state.voice.connected
+          ? "麦克风静音"
+          : "语音连接中"
       : "开启房间语音",
   );
 }
@@ -4376,6 +4793,12 @@ function handleAction(action, dataset = {}) {
     submitVoiceReview("accept");
   } else if (action === "voice-reject") {
     submitVoiceReview("reject");
+  } else if (action === "confirm-question") {
+    confirmQuestionFromUi();
+  } else if (action === "roll-question") {
+    rollQuestionFromUi();
+  } else if (action === "submit-custom-question") {
+    submitCustomQuestionFromUi();
   } else if (action === "edit-name") {
     state.editingName = true;
     renderLobby();
@@ -4566,6 +4989,7 @@ quitButton.addEventListener("click", () => {
   state.you = null;
   state.game = null;
   state.question = null;
+  state.questionPick = null;
   state.ready = null;
   state.pendingChoice = null;
   state.quizPicks = { a: null, b: null };
@@ -4590,6 +5014,7 @@ quitButton.addEventListener("click", () => {
 
 window.addEventListener("beforeunload", () => {
   state.shouldReconnect = false;
+  clearVoiceTimers();
   if (state.room) {
     try {
       state.socket?.send(JSON.stringify({ type: "voice_leave" }));
@@ -4621,4 +5046,5 @@ if (invitedRoom) {
 
 updateVoiceUI();
 updateSoundUI();
+loadIceServers();
 connect();
