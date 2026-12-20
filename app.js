@@ -3741,7 +3741,7 @@ async function shareInvite() {
   if (navigator.share) {
     try {
       await navigator.share({
-        title: "Between Us · 双人默契派对",
+        title: "Between Us",
         text: "来和我玩一局，房间已经开好了。",
         url,
       });
