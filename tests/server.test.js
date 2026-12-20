@@ -205,7 +205,7 @@ test("serves only whitelisted assets and survives malformed requests", async () 
     assert.match(home.headers["content-type"], /text\/html/);
     assert.match(home.headers["content-security-policy"], /default-src 'self'/);
     assert.equal(home.headers["x-content-type-options"], "nosniff");
-    assert.match(home.body, /两颗心之间/);
+    assert.match(home.body, /Between Us/);
 
     for (const asset of [
       "/styles.css",
@@ -1130,6 +1130,103 @@ test("gomoku detects five in a row on the server", async () => {
     );
     assert.equal(ended.winner, first);
     assert.match(ended.detail, /连成五子/);
+  } finally {
+    for (const client of clients) {
+      try {
+        client.close();
+      } catch {}
+    }
+    await stopServer(child);
+  }
+});
+
+test("loser can request one question swap and the winner decides", async () => {
+  const { child, port } = await startServer({ GAME_MODES: "reaction" });
+  const clients = [];
+  try {
+    const { host, guest } = await openPair(port);
+    clients.push(host, guest);
+
+    await startFirstRound(host, guest);
+    await host.waitFor((message) => message.type === "reaction_signal");
+    host.send({ type: "game_input" });
+    await host.waitFor((message) => message.type === "game_end");
+    const question = await host.waitFor(
+      (message) => message.type === "question" && message.round === 1,
+    );
+    assert.equal(question.loser, "b");
+    assert.equal(question.swapUsed, false);
+    assert.equal(question.swapRequested, false);
+
+    host.send({ type: "request_swap" });
+    const winnerCannotRequest = await host.waitFor(
+      (message) => message.type === "error",
+    );
+    assert.match(winnerCannotRequest.message, /只有本题的答题者/);
+
+    guest.send({ type: "request_swap" });
+    const requested = await host.waitFor(
+      (message) => message.type === "swap_requested",
+    );
+    assert.equal(requested.text, question.text);
+
+    guest.send({ type: "respond_swap", decision: "accept" });
+    const loserCannotDecide = await guest.waitFor(
+      (message) => message.type === "error",
+    );
+    assert.match(loserCannotDecide.message, /只有获胜方/);
+
+    host.send({ type: "respond_swap", decision: "accept" });
+    const swapped = await host.waitFor(
+      (message) => message.type === "question" && message.swapped === true,
+    );
+    assert.notEqual(swapped.text, question.text);
+    assert.equal(swapped.swapUsed, true);
+    assert.equal(swapped.swapRequested, false);
+    assert.equal(swapped.answer, "");
+    assert.equal(swapped.loser, "b");
+    assert.equal(swapped.round, 1);
+
+    guest.send({ type: "request_swap" });
+    const secondRequest = await guest.waitFor(
+      (message) => message.type === "error",
+    );
+    assert.match(secondRequest.message, /最多只能申请换题一次/);
+
+    guest.send({ type: "submit_answer", answer: "换题之后的回答。" });
+    await host.waitFor(
+      (message) =>
+        message.type === "answer_submitted" && message.round === 1,
+    );
+    host.send({ type: "review_answer", decision: "accept" });
+    await host.waitFor(
+      (message) => message.type === "answer_accepted" && message.round === 1,
+    );
+
+    await readyUpBoth(host, guest, 2);
+    await host.waitFor((message) => message.type === "reaction_signal");
+    host.send({ type: "game_input" });
+    await host.waitFor((message) => message.type === "game_end");
+    const secondQuestion = await host.waitFor(
+      (message) => message.type === "question" && message.round === 2,
+    );
+
+    guest.send({ type: "request_swap" });
+    await host.waitFor(
+      (message) => message.type === "swap_requested" && message.round === 2,
+    );
+    host.send({ type: "respond_swap", decision: "deny" });
+    const denied = await guest.waitFor(
+      (message) => message.type === "swap_denied" && message.round === 2,
+    );
+    assert.equal(denied.text, secondQuestion.text);
+
+    guest.send({ type: "submit_answer", answer: "被拒绝换题后继续回答原题。" });
+    const continued = await host.waitFor(
+      (message) =>
+        message.type === "answer_submitted" && message.round === 2,
+    );
+    assert.equal(continued.answer, "被拒绝换题后继续回答原题。");
   } finally {
     for (const client of clients) {
       try {

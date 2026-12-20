@@ -1,7 +1,51 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="16" fill="#f2eee6"/>
-  <path
-    d="M32 53C24.2 45.9 8 33.8 8 19.5 8 10.8 14.2 5 22.1 5c4.2 0 8 2.1 9.9 5.6C33.9 7.1 37.7 5 41.9 5 49.8 5 56 10.8 56 19.5 56 33.8 39.8 45.9 32 53Z"
-    fill="#ef6446"
+  <defs>
+    <linearGradient id="bu-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#21495a"/>
+      <stop offset="1" stop-color="#102632"/>
+    </linearGradient>
+    <linearGradient id="bu-coral" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ff9579"/>
+      <stop offset="1" stop-color="#ef6446"/>
+    </linearGradient>
+    <linearGradient id="bu-blue" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#a5d9e3"/>
+      <stop offset="1" stop-color="#5fa6ba"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="18" fill="url(#bu-bg)"/>
+  <circle
+    cx="32"
+    cy="32"
+    r="24.5"
+    fill="none"
+    stroke="#fffdf9"
+    stroke-opacity=".08"
+    stroke-width="1.2"
   />
+  <g fill="none" stroke-linecap="round">
+    <ellipse
+      cx="23.5"
+      cy="32"
+      rx="12.5"
+      ry="14.5"
+      transform="rotate(-20 23.5 32)"
+      stroke="url(#bu-coral)"
+      stroke-width="4.2"
+    />
+    <ellipse
+      cx="40.5"
+      cy="32"
+      rx="12.5"
+      ry="14.5"
+      transform="rotate(20 40.5 32)"
+      stroke="url(#bu-blue)"
+      stroke-width="4.2"
+    />
+  </g>
+  <path
+    d="M32 22.3 34.1 29.9 41.7 32 34.1 34.1 32 41.7 29.9 34.1 22.3 32 29.9 29.9Z"
+    fill="#edc85b"
+  />
+  <circle cx="32" cy="32" r="2.3" fill="#fff7dc"/>
 </svg>

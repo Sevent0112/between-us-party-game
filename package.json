@@ -1,12 +1,13 @@
 {
   "name": "between-us-party-game",
-  "version": "1.6.0",
+  "version": "1.8.0",
   "private": true,
+  "author": "x7",
   "description": "双人随机竞赛与真心话惩罚循环小游戏",
   "scripts": {
     "start": "node server.js",
     "check": "node --check app.js && node --check server.js",
-    "test": "node --test tests/server.test.js",
+    "test": "node --test tests/questions.test.js tests/server.test.js",
     "smoke": "node tests/multiplayer-smoke.js"
   },
   "engines": {

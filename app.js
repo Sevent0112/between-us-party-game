@@ -1119,6 +1119,9 @@ function handleServerMessage(message) {
     updateRoomHeader();
     renderQuestion();
     sounds.question();
+    if (message.swapped) {
+      showToast("获胜方同意换题，已随机换了一道新题", 2800);
+    }
     return;
   }
 
@@ -1154,6 +1157,51 @@ function handleServerMessage(message) {
   if (message.type === "answer_accepted") {
     sounds.correct();
     showToast("回答通过，进入下一局");
+    return;
+  }
+
+  if (message.type === "swap_requested") {
+    if (!state.question) {
+      state.question = {
+        round: message.round,
+        winner: message.winner,
+        loser: message.loser,
+        tag: message.tag,
+        text: message.text,
+        sharp: Boolean(message.sharp),
+        answer: "",
+        rejections: 0,
+        swapUsed: false,
+      };
+    }
+    state.question.swapRequested = true;
+    state.question.swapUsed = false;
+    if (state.room) {
+      state.room.status = "swap_requested";
+    }
+    updateRoomHeader();
+    renderSwapRequest();
+    sounds.question();
+    vibrate(10);
+    return;
+  }
+
+  if (message.type === "swap_denied") {
+    if (state.question) {
+      state.question.swapRequested = false;
+      state.question.swapUsed = true;
+    }
+    if (state.room) {
+      state.room.status = "question";
+    }
+    updateRoomHeader();
+    renderQuestion();
+    sounds.countdown();
+    if (state.you === message.loser) {
+      showToast("对方不同意换题，请回答当前问题", 2800);
+    } else {
+      showToast("已拒绝换题，对方继续回答原题", 2600);
+    }
     return;
   }
 
@@ -1545,6 +1593,42 @@ function markReadyFromUi() {
   sounds.lock();
   vibrate(10);
   send({ type: "player_ready" });
+}
+
+function requestSwapFromUi() {
+  if (
+    state.room?.status !== "question" ||
+    !state.question ||
+    state.question.loser !== state.you ||
+    state.question.swapUsed ||
+    state.question.swapRequested
+  ) {
+    return;
+  }
+  state.question.swapRequested = true;
+  state.room.status = "swap_requested";
+  renderSwapRequest();
+  sounds.lock();
+  vibrate(8);
+  send({ type: "request_swap" });
+}
+
+function respondSwap(decision) {
+  if (
+    state.room?.status !== "swap_requested" ||
+    !state.question ||
+    state.question.winner !== state.you
+  ) {
+    return;
+  }
+  miniGame
+    .querySelectorAll(".swap-decision button")
+    .forEach((button) => {
+      button.disabled = true;
+    });
+  sounds.lock();
+  vibrate(8);
+  send({ type: "respond_swap", decision });
 }
 
 function setMiniGameActions(actionHandler, inputHandler = null) {
@@ -3083,10 +3167,11 @@ function renderQuestion() {
   if (!question) return;
   const isLoser = state.you === question.loser;
   const rejected = (question.rejections || 0) >= 1;
+  const sharp = Boolean(question.sharp);
   const verdict = questionVerdictText();
 
   miniGame.innerHTML = `
-    <div class="question-layout">
+    <div class="question-layout ${sharp ? "is-sharp" : ""}">
       <aside class="verdict-panel">
         <span class="verdict-kicker">ROUND ${String(question.round).padStart(2, "0")} · ONLINE TRUTH</span>
         <div class="verdict-heart" aria-hidden="true">
@@ -3103,9 +3188,22 @@ function renderQuestion() {
 
       <section class="question-card" aria-labelledby="truthQuestion">
         <div class="question-top">
-          <span class="question-label">${rejected ? "RANDOM TRUTH · 重新回答" : "RANDOM TRUTH · 真心话"}</span>
+          <span class="question-label">${
+            sharp
+              ? rejected
+                ? "SHARP TRUTH · 重新回答"
+                : "SHARP TRUTH · 尖锐真心话"
+              : rejected
+                ? "RANDOM TRUTH · 重新回答"
+                : "RANDOM TRUTH · 真心话"
+          }</span>
           <span class="question-tag">${escapeHTML(question.tag)}</span>
         </div>
+        ${
+          sharp
+            ? '<div class="sharp-note"><b>SHARP</b> 这道题比较直接，请认真回答，也听听对方真实的想法。</div>'
+            : ""
+        }
         <h3 id="truthQuestion">${escapeHTML(question.text)}</h3>
         ${
           isLoser
@@ -3126,10 +3224,21 @@ function renderQuestion() {
                 <span class="char-count" id="charCount">0 / 180</span>
               </div>
               <div class="question-actions">
-                <button class="punish-button" id="submitAnswerButton" type="button">
-                  <span>${rejected ? "重新提交回答" : "提交回答"}</span>
-                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h13M13 6l6 6-6 6"/></svg>
-                </button>
+                <div class="answer-buttons">
+                  <button class="punish-button" id="submitAnswerButton" type="button">
+                    <span>${rejected ? "重新提交回答" : "提交回答"}</span>
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h13M13 6l6 6-6 6"/></svg>
+                  </button>
+                  <button
+                    class="swap-button"
+                    type="button"
+                    data-action="request-swap"
+                    ${question.swapUsed ? "disabled" : ""}
+                  >
+                    <span>${question.swapUsed ? "本局已申请过换题" : "换一个问题"}</span>
+                    <small>${question.swapUsed ? "需要继续回答当前问题" : "需获胜方同意 · 每局 1 次"}</small>
+                  </button>
+                </div>
                 <p class="privacy-note">${rejected ? "这是第二次作答，提交后对方只能选择满意。" : "回答会先交给对方评价，最多退回一次；Ctrl / ⌘ + Enter 可快速提交。"}</p>
               </div>
             `
@@ -3144,7 +3253,7 @@ function renderQuestion() {
                 <small>${
                   rejected
                     ? "这是第二次回答，这次需要接受，不能再退回。"
-                    : "作答后由你评价：满意进入下一局，不满意可以退回一次。"
+                    : "作答后由你评价：满意进入下一局，不满意可退回一次；对方也可申请换题一次，需要你同意。"
                 }</small>
               </div>
             `
@@ -3187,6 +3296,81 @@ function renderQuestion() {
   }
 }
 
+function renderSwapRequest() {
+  const question = state.question;
+  if (!question) {
+    return;
+  }
+  const isWinner = state.you === question.winner;
+  const isLoser = state.you === question.loser;
+  const sharp = Boolean(question.sharp);
+  miniGame.innerHTML = `
+    <div class="question-layout swap-layout ${sharp ? "is-sharp" : ""}">
+      <aside class="verdict-panel">
+        <span class="verdict-kicker">ROUND ${String(question.round).padStart(2, "0")} · SWAP REQUEST</span>
+        <div class="verdict-heart" aria-hidden="true">
+          <svg viewBox="0 0 64 58">
+            <path d="M32 53C24.2 45.9 8 33.8 8 19.5 8 10.8 14.2 5 22.1 5c4.2 0 8 2.1 9.9 5.6C33.9 7.1 37.7 5 41.9 5 49.8 5 56 10.8 56 19.5 56 33.8 39.8 45.9 32 53Z"/>
+          </svg>
+        </div>
+        <div>
+          <h2>${isWinner ? "对方想换一个问题" : "换题申请已发送"}</h2>
+          <p>${
+            isWinner
+              ? "同意后会随机换一道新问题，当前题目作废；不同意则继续回答当前问题。"
+              : "等待对方回应：同意会随机换一道新问题，不同意则继续回答当前问题。"
+          }</p>
+        </div>
+        <div class="verdict-bottom"><i></i><span>每局只能申请换题一次，需要获胜方同意</span></div>
+      </aside>
+
+      <section class="question-card swap-card">
+        <div class="question-top">
+          <span class="question-label">CURRENT QUESTION · 当前题目</span>
+          <span class="question-tag">${escapeHTML(question.tag)}</span>
+        </div>
+        ${
+          sharp
+            ? '<div class="sharp-note"><b>SHARP</b> 这道题比较直接，请认真回答，也听听对方真实的想法。</div>'
+            : ""
+        }
+        <h3>${escapeHTML(question.text)}</h3>
+        ${
+          isWinner
+            ? `
+              <div class="swap-decision">
+                <p>${escapeHTML(playerName(question.loser))} 觉得这道题不太想回答，想换一道。你同意吗？</p>
+                <div class="review-actions">
+                  <button class="punish-button review-accept-button" type="button" data-action="accept-swap">
+                    <span>同意换题</span>
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h13M13 6l6 6-6 6"/></svg>
+                  </button>
+                  <button class="review-reject-button" type="button" data-action="deny-swap">
+                    <span>不同意，回答原题</span>
+                    <small>拒绝后对方继续回答当前问题</small>
+                  </button>
+                </div>
+                <p class="review-hint">同意：随机换一道新问题 · 不同意：保留当前问题</p>
+              </div>
+            `
+            : `
+              <div class="remote-answer-wait swap-wait">
+                <span class="waiting-pulse"></span>
+                <p>换题申请已发送，等待对方回应…</p>
+                <small>${
+                  isLoser
+                    ? "对方同意后会随机换一道新问题；不同意则继续回答当前问题。"
+                    : "等待处理中…"
+                }</small>
+              </div>
+            `
+        }
+      </section>
+    </div>
+  `;
+  setMiniGameActions(null, null);
+}
+
 function renderAnswerSubmitted(message) {
   if (!state.question) {
     return;
@@ -3197,9 +3381,10 @@ function renderAnswerSubmitted(message) {
     message.canReject ?? (rejections < 1 && question.canReject !== false);
   const isLoser = state.you === state.question.loser;
   const isWinner = state.you === state.question.winner;
+  const sharp = Boolean(state.question.sharp);
   const verdict = questionVerdictText();
   miniGame.innerHTML = `
-    <div class="question-layout answer-shared-layout">
+    <div class="question-layout answer-shared-layout ${sharp ? "is-sharp" : ""}">
       <aside class="verdict-panel">
         <span class="verdict-kicker">ROUND ${String(message.round || question.round).padStart(2, "0")} · TRUTH SHARED</span>
         <div class="verdict-heart" aria-hidden="true">
@@ -3220,7 +3405,7 @@ function renderAnswerSubmitted(message) {
 
       <section class="question-card shared-answer-card">
         <div class="question-top">
-          <span class="question-label">TRUTH · ${isWinner ? "等待你的评价" : "等待对方评价"}</span>
+          <span class="question-label">${sharp ? "SHARP TRUTH" : "TRUTH"} · ${isWinner ? "等待你的评价" : "等待对方评价"}</span>
           <span class="question-tag">${escapeHTML(state.question.tag)}</span>
         </div>
         <h3>${escapeHTML(state.question.text)}</h3>
@@ -3556,7 +3741,7 @@ async function shareInvite() {
   if (navigator.share) {
     try {
       await navigator.share({
-        title: "两颗心之间 · 双人小游戏",
+        title: "Between Us · 双人小游戏",
         text: "来和我玩一局，房间已经开好了。",
         url,
       });
@@ -3823,6 +4008,12 @@ function handleAction(action, dataset = {}) {
     send({ type: "start_round" });
   } else if (action === "player-ready") {
     markReadyFromUi();
+  } else if (action === "request-swap") {
+    requestSwapFromUi();
+  } else if (action === "accept-swap") {
+    respondSwap("accept");
+  } else if (action === "deny-swap") {
+    respondSwap("deny");
   } else if (action === "edit-name") {
     state.editingName = true;
     renderLobby();
