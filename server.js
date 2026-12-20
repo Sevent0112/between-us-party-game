@@ -42,6 +42,11 @@ const MODES = {
     title: "谁先心动",
     description: "等中间的信号亮起，再抢先回应。太着急也会判负。",
     duration: "约 3–6 秒",
+    rules: [
+      "开局后先盯住中间的信号灯，等它亮起并显示「现在」",
+      "信号亮起后，立刻按自己的按键（A 或 L）或点击自己的操作区",
+      "信号亮起前抢先按下会直接判负；信号亮起后手更快的人获胜",
+    ],
   },
   tap: {
     type: "tap",
@@ -49,6 +54,11 @@ const MODES = {
     title: "手速风暴",
     description: "倒计时结束后，在 6 秒内尽可能多地敲击。两边实时计数。",
     duration: "6 秒决战",
+    rules: [
+      "开局有 3 秒倒计时，倒计时结束、显示「开始」后才开始计分",
+      "在 6 秒内尽可能多地按自己的按键或连续点击自己的操作区",
+      "服务器只计算有效敲击，次数多的人获胜；次数相同则先敲第一下的人胜",
+    ],
   },
   precision: {
     type: "precision",
@@ -56,6 +66,11 @@ const MODES = {
     title: "心跳止点",
     description: "指针同时前进，在靠近金色中心时按停。每人只有一次机会。",
     duration: "约 7 秒",
+    rules: [
+      "指针会在约 6 秒内从轨道左端移动到右端，双方看到的位置完全同步",
+      "在你觉得指针最接近金色中心时，按下自己的按键或点击自己的操作区",
+      "每人只有一次锁定机会，停得离中心更近的人获胜；距离相同则先锁定者胜",
+    ],
   },
   dice: {
     type: "dice",
@@ -63,6 +78,11 @@ const MODES = {
     title: "摇色子比大小",
     description: "双方各摇一颗色子，点数大的获胜。平局就重新再摇一轮。",
     duration: "一点定胜负",
+    rules: [
+      "轮到你时，按自己的按键或点击自己的色子卡片，色子会滚动约 0.8 秒后落定",
+      "服务器随机摇出 1–6 点，双方各摇一次，点数大的人获胜",
+      "点数相同会自动重摇；超过 9 秒还没摇的人，由系统自动补摇",
+    ],
   },
   rps: {
     type: "rps",
@@ -70,6 +90,11 @@ const MODES = {
     title: "石头剪刀布",
     description: "同时亮出石头、剪刀或布，赢过对方的手势。平局就再猜一次。",
     duration: "三选一对决",
+    rules: [
+      "从石头、剪刀、布中选一个手势：按 1 / 2 / 3 或点击对应按钮",
+      "你的选择会先隐藏，双方都锁定后才同时亮出：石头胜剪刀、剪刀胜布、布胜石头",
+      "平局会自动重新出招；超过 10 秒未出招，系统会替未出招的一方随机选择",
+    ],
   },
   quiz: {
     type: "quiz",
@@ -77,6 +102,11 @@ const MODES = {
     title: "心算抢答",
     description: "同一道算术题，谁先选出正确答案谁赢；选错会暂时失去这一题的作答机会。",
     duration: "4 选 1 抢答",
+    rules: [
+      "双方同时看到同一道加减乘法题，从 4 个选项里选出正确答案（按 1–4 或点击）",
+      "先选对的人立即赢得本局；选错会失去当前这道题的作答机会",
+      "每题最多 9 秒，共 3 题；双方都答错或超时会换下一题，3 题都无人答对则按手气判定",
+    ],
   },
   coin: {
     type: "coin",
@@ -84,6 +114,11 @@ const MODES = {
     title: "幸运硬币",
     description: "各自猜正反面，再由服务器抛出硬币。两人猜得不一样时，猜中的一方获胜；猜成一样就重新抛。",
     duration: "猜正反",
+    rules: [
+      "各自猜硬币会落在正面还是反面：按 1 选正面、按 2 选反面，或点击对应按钮",
+      "你的选择会先隐藏，双方都猜好后由服务器抛出硬币并同时揭晓",
+      "两人猜得不一样时，猜中的人获胜；两人猜成一样会自动重新抛；超过 10 秒由系统自动补选",
+    ],
   },
   memory: {
     type: "memory",
@@ -91,6 +126,11 @@ const MODES = {
     title: "灯光记忆",
     description: "四盏灯按顺序闪烁，记住整段序列后凭记忆复现。按错会从头再来，先完整点亮的人获胜。",
     duration: "约 10 秒",
+    rules: [
+      "开局后四盏灯会按随机顺序依次闪烁 4–5 步，每盏灯亮起时会伴随不同音调",
+      "闪烁结束后，按相同顺序点击灯光（或按数字键 1–4）复现整段序列",
+      "按错会从头再来并冻结 0.8 秒；先完整复现的人获胜，12 秒内都没完成则进度更高者胜",
+    ],
   },
   odd: {
     type: "odd",
@@ -98,6 +138,11 @@ const MODES = {
     title: "眼力大挑战",
     description: "符号阵里藏着一个不一样的家伙，三局两胜抢先指认。点错会暂时失去这一题的作答机会。",
     duration: "三局两胜",
+    rules: [
+      "每张图是一个 5×5 符号阵，其中有且只有一个符号和其他的不一样",
+      "找到它并抢先点击，每张图先点对的人得 1 分；点错会被冻结，不能再点这一张",
+      "三局两胜，先拿到 2 分的人赢下本局；双方都点错或 9 秒无人点对时直接换下一张",
+    ],
   },
   blackjack: {
     type: "blackjack",
@@ -105,6 +150,11 @@ const MODES = {
     title: "21 点对决",
     description: "各拿两张牌，选择要牌或停牌，让手牌尽量接近 21 点而不爆牌。双方停牌后点数大的人获胜。",
     duration: "约 10 秒",
+    rules: [
+      "每人先拿两张牌，只看得到自己的手牌和对方的牌数；目标是让点数尽量接近 21 点",
+      "轮到你时选择「要牌」（按 H）继续拿一张，或「停牌」（按空格）结束；最多拿到 5 张牌",
+      "超过 21 点立即爆牌；双方都停牌或爆牌后同时摊牌，没爆牌且点数大的人获胜；同点按手气判定，12 秒未操作会自动停牌",
+    ],
   },
   mole: {
     type: "mole",
@@ -112,6 +162,11 @@ const MODES = {
     title: "打地鼠",
     description: "地鼠从九个洞口随机冒出，八秒内点中更多地鼠的人获胜。位置和时间由服务器统一生成。",
     duration: "8 秒乱打",
+    rules: [
+      "开局有约 2 秒倒计时，随后进入 8 秒打地鼠时间，地鼠会随机从 3×3 共 9 个洞口冒出",
+      "看准后点击自己屏幕上冒头的洞口，每只地鼠只停留约 0.65 秒，两个人各自计分",
+      "同一只地鼠每人都能敲中一次、各得 1 分；时间结束时敲中更多只地鼠的人获胜，同分按手气判定",
+    ],
   },
   tictactoe: {
     type: "tictactoe",
@@ -119,6 +174,11 @@ const MODES = {
     title: "井字棋",
     description: "轮流在九宫格落子，先把自己的三个棋子连成一线就获胜。平局会交换先手再来一盘，最多三盘。",
     duration: "三子连线",
+    rules: [
+      "双方轮流在 3×3 九宫格落子，随机决定谁先手；轮到你时按 1–9 或点击空格",
+      "先把自己的三个棋子连成横、竖或斜线的人获胜",
+      "棋盘下满算平局，会交换先手重开一局，最多重开两次；连续三盘平局则按手气判定；10 秒未落子系统自动落子",
+    ],
   },
   gomoku: {
     type: "gomoku",
@@ -126,6 +186,11 @@ const MODES = {
     title: "五子棋",
     description: "黑子先手，轮流在棋盘上落子，先在横、竖或斜线上连成五子的人获胜。",
     duration: "五子连珠",
+    rules: [
+      "在 11×11 棋盘上轮流落子，随机决定谁执黑先手；轮到你时点击棋盘空位",
+      "先在横、竖或斜线任意方向连成连续五子（或更多）的人获胜",
+      "落子后不能移动；超过 15 秒未落子，系统会在已有棋子附近自动替你下一手；棋盘下满未分胜负则按手气判定",
+    ],
   },
 };
 
@@ -628,12 +693,7 @@ function sendCurrentState(room, socket) {
   sendRoomState(room);
 
   if (room.phase === "ready") {
-    send(socket, {
-      type: "ready_state",
-      round: room.round,
-      ready: { ...room.ready },
-      serverTime: Date.now(),
-    });
+    send(socket, readyPayload(room));
   } else if (
     (room.phase === "playing" || room.phase === "settling") &&
     room.game
@@ -691,6 +751,16 @@ function pickMode(room) {
   return randomItem(choices.length ? choices : MODE_POOL);
 }
 
+function readyPayload(room) {
+  return {
+    type: "ready_state",
+    round: room.round,
+    ready: { ...room.ready },
+    mode: room.nextMode ? MODES[room.nextMode] : null,
+    serverTime: Date.now(),
+  };
+}
+
 function enterReadyPhase(room) {
   clearRoomTimers(room);
   room.phase = "ready";
@@ -700,12 +770,8 @@ function enterReadyPhase(room) {
   room.question = null;
   room.lastResult = null;
   room.pendingResult = null;
-  broadcast(room, {
-    type: "ready_state",
-    round: room.round,
-    ready: { a: false, b: false },
-    serverTime: Date.now(),
-  });
+  room.nextMode = pickMode(room);
+  broadcast(room, readyPayload(room));
   sendRoomState(room);
 }
 
@@ -714,12 +780,7 @@ function markPlayerReady(room, slot) {
     return;
   }
   room.ready[slot] = true;
-  broadcast(room, {
-    type: "ready_state",
-    round: room.round,
-    ready: { ...room.ready },
-    serverTime: Date.now(),
-  });
+  broadcast(room, readyPayload(room));
   if (room.ready.a && room.ready.b && !room.readyScheduled) {
     room.readyScheduled = true;
     scheduleRoom(
@@ -731,12 +792,7 @@ function markPlayerReady(room, slot) {
         room.readyScheduled = false;
         if (!startRound(room)) {
           room.ready = { a: false, b: false };
-          broadcast(room, {
-            type: "ready_state",
-            round: room.round,
-            ready: { a: false, b: false },
-            serverTime: Date.now(),
-          });
+          broadcast(room, readyPayload(room));
           sendRoomState(room);
         }
       },
@@ -760,7 +816,11 @@ function startRound(room) {
   room.pendingResult = null;
   room.readyScheduled = false;
 
-  const type = pickMode(room);
+  const type =
+    room.nextMode && MODE_POOL.includes(room.nextMode)
+      ? room.nextMode
+      : pickMode(room);
+  room.nextMode = null;
   if (!Array.isArray(room.modeHistory)) {
     room.modeHistory = [];
   }
@@ -2796,6 +2856,7 @@ function resetRoomToWaiting(room, remainingSlot) {
   room.ready = { a: false, b: false };
   room.readyScheduled = false;
   room.pendingResult = null;
+  room.nextMode = null;
   if (room.players[remainingSlot]) {
     room.players[remainingSlot].score = 0;
   }
@@ -2857,6 +2918,7 @@ function handleMessage(socket, message) {
       ready: { a: false, b: false },
       readyScheduled: false,
       pendingResult: null,
+      nextMode: null,
       createdAt: Date.now(),
       emptySince: null,
     };

@@ -103,12 +103,15 @@ async function run() {
     (message) => message.type === "ready_state" && message.round === 1,
   );
   assert.deepEqual(readyOne.ready, { a: false, b: false });
+  assert.ok(readyOne.mode?.title);
+  assert.ok(Array.isArray(readyOne.mode.rules) && readyOne.mode.rules.length >= 2);
   host.send({ type: "player_ready" });
   guest.send({ type: "player_ready" });
   const round = await host.waitFor(
     (message) => message.type === "round_start",
   );
   assert.equal(round.round, 1);
+  assert.equal(round.mode.type, readyOne.mode.type);
   assert.ok(round.mode.title);
 
   if (round.mode.type === "reaction") {
@@ -248,6 +251,7 @@ async function run() {
     5000,
   );
   assert.deepEqual(readyTwo.ready, { a: false, b: false });
+  assert.ok(readyTwo.mode?.rules?.length >= 2);
   host.send({ type: "player_ready" });
   guest.send({ type: "player_ready" });
   const nextRound = await host.waitFor(
@@ -255,6 +259,7 @@ async function run() {
     5000,
   );
   assert.equal(nextRound.round, 2);
+  assert.equal(nextRound.mode.type, readyTwo.mode.type);
 
   guest.send({ type: "leave_room" });
   const hostAfterLeave = await host.waitFor(

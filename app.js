@@ -497,7 +497,11 @@ function handleServerMessage(message) {
         a: Boolean(message.ready?.a),
         b: Boolean(message.ready?.b),
       },
+      mode: message.mode || null,
     };
+    if (message.mode) {
+      state.mode = message.mode;
+    }
     if (state.room) {
       state.room.round = message.round;
     }
@@ -1428,6 +1432,12 @@ function renderReadyScreen() {
   const both = readyState.ready.a && readyState.ready.b;
   const mine = Boolean(readyState.ready[state.you]);
   const other = opponentOf(state.you);
+  const mode = readyState.mode;
+  const rules = mode
+    ? Array.isArray(mode.rules) && mode.rules.length
+      ? mode.rules
+      : [mode.description]
+    : [];
   const playerCard = (slot) => {
     const isYou = state.you === slot;
     const ok = Boolean(readyState.ready[slot]);
@@ -1444,21 +1454,48 @@ function renderReadyScreen() {
   };
   const label = mine
     ? both
-      ? "双方已就绪，马上开始…"
-      : "已准备，等待对方…"
-    : "准备，开始本局";
-  miniGame.innerHTML = `
-    <div class="mode-frame ready-frame">
+      ? "双方已读完规则，马上开始…"
+      : "已读完规则，等待对方准备…"
+    : "我已读完规则，准备";
+  const heading = mode
+    ? modeHeading(mode)
+    : `
       <div class="mode-heading">
         <div class="mode-titleblock">
           <div class="mode-tagline">ROUND ${String(readyState.round).padStart(2, "0")} · READY CHECK</div>
-          <h2>${both ? "两个人都准备好了！" : "准备好了再出发"}</h2>
-          <p class="mode-description">每局开始前都需要双方各点一次准备。两个人都就绪后，本局随机小游戏才会揭晓。</p>
+          <h2>准备阶段</h2>
+          <p class="mode-description">正在读取本局玩法与规则…</p>
         </div>
-        <div class="mode-duration">准备阶段</div>
       </div>
+    `;
+  const rulesMarkup = mode
+    ? `
+      <div class="ready-rule-card">
+        <div class="ready-rule-head">
+          <span>本局规则 · HOW TO PLAY</span>
+          <b>第 ${readyState.round} 局 · ${escapeHTML(mode.title)}</b>
+        </div>
+        <ol class="ready-rule-list">
+          ${rules
+            .map(
+              (rule, index) => `
+                <li>
+                  <i>${index + 1}</i>
+                  <span>${escapeHTML(rule)}</span>
+                </li>
+              `,
+            )
+            .join("")}
+        </ol>
+      </div>
+    `
+    : "";
+  miniGame.innerHTML = `
+    <div class="mode-frame ready-frame">
+      ${heading}
       <div class="playfield">
         <div class="ready-field">
+          ${rulesMarkup}
           <div class="ready-players">
             ${playerCard("a")}
             <div class="ready-versus">VS</div>
@@ -1477,12 +1514,16 @@ function renderReadyScreen() {
           <div class="field-status ready-footnote">
             ${
               both
-                ? "双方都已准备，游戏马上开始"
+                ? "双方都读完规则并准备，游戏马上开始"
                 : mine
-                  ? `等待 ${escapeHTML(playerName(other))} 点击准备`
-                  : "神秘小游戏会在双方准备后随机抽取"
+                  ? `等待 ${escapeHTML(playerName(other))} 读完规则并点击准备`
+                  : "请先读完上面的规则，确认理解后再点击准备"
             }
-            <span>${both ? "马上揭晓本局玩法" : "本局不会提前公布玩法，保持一点期待"}</span>
+            <span>${
+              mode
+                ? `本局玩法：${escapeHTML(mode.title)} · 双方都准备后立即开始`
+                : "正在准备本局规则"
+            }</span>
           </div>
         </div>
       </div>

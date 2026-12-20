@@ -169,6 +169,8 @@ async function readyUpBoth(host, guest, roundNumber) {
     5000,
   );
   assert.deepEqual(ready.ready, { a: false, b: false });
+  assert.ok(ready.mode?.type);
+  assert.ok(Array.isArray(ready.mode.rules) && ready.mode.rules.length >= 2);
   host.send({ type: "player_ready" });
   const oneReady = await host.waitFor(
     (message) =>
@@ -179,12 +181,15 @@ async function readyUpBoth(host, guest, roundNumber) {
     5000,
   );
   assert.deepEqual(oneReady.ready, { a: true, b: false });
+  assert.equal(oneReady.mode?.type, ready.mode.type);
   guest.send({ type: "player_ready" });
-  return host.waitFor(
+  const round = await host.waitFor(
     (message) =>
       message.type === "round_start" && message.round === roundNumber,
     5000,
   );
+  assert.equal(round.mode.type, ready.mode.type);
+  return round;
 }
 
 async function startFirstRound(host, guest) {
