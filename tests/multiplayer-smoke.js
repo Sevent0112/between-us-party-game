@@ -110,6 +110,112 @@ async function run() {
     host.send({ type: "game_input" });
   }
 
+  if (round.mode.type === "tictactoe") {
+    let boardState = round.game;
+    let done = false;
+    for (let subRound = 0; subRound < 3 && !done; subRound += 1) {
+      for (let ply = 0; ply < 9 && boardState.turn; ply += 1) {
+        const cell = boardState.board.findIndex((value) => value === null);
+        const actor = boardState.turn === "a" ? host : guest;
+        actor.send({ type: "game_input", choice: cell });
+        boardState = await host.waitFor(
+          (message) =>
+            message.type === "tic_state" && message.lastMove === cell,
+          5000,
+        );
+        if (boardState.resolving) {
+          break;
+        }
+      }
+      if (boardState.winner) {
+        done = true;
+      } else if (boardState.draw) {
+        if (boardState.draws >= 2) {
+          done = true;
+        } else {
+          const reset = await host.waitFor(
+            (message) => message.type === "tic_reset",
+            6000,
+          );
+          boardState = {
+            board: reset.board,
+            turn: reset.turn,
+            draws: reset.draws,
+          };
+        }
+      }
+    }
+  }
+
+  if (round.mode.type === "gomoku") {
+    const first = round.game.firstPlayer;
+    const second = first === "a" ? "b" : "a";
+    const sequence = [
+      [first, 55],
+      [second, 66],
+      [first, 56],
+      [second, 67],
+      [first, 57],
+      [second, 68],
+      [first, 58],
+      [second, 69],
+      [first, 59],
+    ];
+    for (const [slot, cell] of sequence) {
+      const actor = slot === "a" ? host : guest;
+      actor.send({ type: "game_input", choice: cell });
+      await host.waitFor(
+        (message) =>
+          message.type === "gomoku_state" && message.lastMove === cell,
+        5000,
+      );
+    }
+  }
+
+  if (round.mode.type === "odd") {
+    let finished = false;
+    for (let boardNo = 0; boardNo < 3 && !finished; boardNo += 1) {
+      const board = await host.waitFor(
+        (message) => message.type === "odd_board",
+        9000,
+      );
+      const counts = new Map();
+      for (const cell of board.cells) {
+        counts.set(cell, (counts.get(cell) || 0) + 1);
+      }
+      const oddSymbol = [...counts.entries()].find(
+        ([, count]) => count === 1,
+      )?.[0];
+      const oddIndex = board.cells.indexOf(oddSymbol);
+      host.send({ type: "game_input", choice: oddIndex });
+      const result = await host.waitFor(
+        (message) => message.type === "odd_result",
+        5000,
+      );
+      if (
+        result.boardIndex >= board.maxBoards ||
+        (result.winner && result.boardWins[result.winner] >= 2)
+      ) {
+        finished = true;
+      }
+    }
+  }
+
+  if (round.mode.type === "blackjack") {
+    await host.waitFor(
+      (message) =>
+        message.type === "blackjack_state" && message.action === "deal",
+      4000,
+    );
+    await guest.waitFor(
+      (message) =>
+        message.type === "blackjack_state" && message.action === "deal",
+      4000,
+    );
+    host.send({ type: "game_input", action: "stand" });
+    guest.send({ type: "game_input", action: "stand" });
+  }
+
   const end = await host.waitFor(
     (message) => message.type === "game_end",
     40000,

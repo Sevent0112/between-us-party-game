@@ -743,3 +743,381 @@ test("mode history avoids repeats within the recent window", async () => {
     await stopServer(child);
   }
 });
+
+test("memory mode hides the sequence, resets mistakes, and rewards a clean replay", async () => {
+  const { child, port } = await startServer({ GAME_MODES: "memory" });
+  const clients = [];
+  try {
+    const { host, guest } = await openPair(port);
+    clients.push(host, guest);
+
+    host.send({ type: "start_round" });
+    const round = await host.waitFor(
+      (message) => message.type === "round_start",
+    );
+    assert.equal(round.mode.type, "memory");
+    assert.equal(Object.hasOwn(round.game, "sequence"), false);
+    assert.ok(round.game.length >= 4 && round.game.length <= 5);
+
+    const sequence = [];
+    let inputOpen = null;
+    while (!inputOpen) {
+      const event = await host.waitFor(
+        (message) =>
+          message.type === "memory_flash" || message.type === "memory_input",
+        8000,
+      );
+      if (event.type === "memory_flash" && event.on) {
+        sequence.push(event.symbol);
+      } else if (event.type === "memory_input") {
+        inputOpen = event;
+      }
+    }
+    assert.equal(sequence.length, round.game.length);
+    assert.equal(inputOpen.length, round.game.length);
+    assert.ok(sequence.every((symbol) => symbol >= 0 && symbol < 4));
+
+    const wrong = (sequence[0] + 1) % 4;
+    guest.send({ type: "game_input", choice: wrong });
+    const mistake = await host.waitFor(
+      (message) => message.type === "memory_wrong",
+    );
+    assert.equal(mistake.player, "b");
+    assert.deepEqual(mistake.progress, { a: 0, b: 0 });
+    assert.ok(mistake.resumeAt > Date.now());
+
+    for (const [index, symbol] of sequence.entries()) {
+      host.send({ type: "game_input", choice: symbol });
+      if (index < sequence.length - 1) {
+        await new Promise((resolve) => setTimeout(resolve, 135));
+      }
+    }
+    const ended = await host.waitFor(
+      (message) => message.type === "game_end",
+      5000,
+    );
+    assert.equal(ended.winner, "a");
+    assert.match(ended.detail, new RegExp(`${sequence.length} 盏灯`));
+  } finally {
+    for (const client of clients) {
+      try {
+        client.close();
+      } catch {}
+    }
+    await stopServer(child);
+  }
+});
+
+test("odd-one-out runs a best of three and locks wrong guesses", async () => {
+  const { child, port } = await startServer({ GAME_MODES: "odd" });
+  const clients = [];
+  try {
+    const { host, guest } = await openPair(port);
+    clients.push(host, guest);
+
+    host.send({ type: "start_round" });
+    const round = await host.waitFor(
+      (message) => message.type === "round_start",
+    );
+    assert.equal(round.mode.type, "odd");
+
+    const findOdd = (cells) => {
+      const counts = new Map();
+      for (const cell of cells) {
+        counts.set(cell, (counts.get(cell) || 0) + 1);
+      }
+      const oddSymbol = [...counts.entries()].find(
+        ([, count]) => count === 1,
+      )?.[0];
+      return cells.indexOf(oddSymbol);
+    };
+
+    const board1 = await host.waitFor(
+      (message) => message.type === "odd_board",
+    );
+    assert.equal(board1.boardIndex, 1);
+    assert.equal(board1.cells.length, 25);
+    assert.equal(Object.hasOwn(board1, "oddIndex"), false);
+    const odd1 = findOdd(board1.cells);
+    assert.ok(odd1 >= 0);
+
+    guest.send({ type: "game_input", choice: (odd1 + 1) % 25 });
+    const wrong = await host.waitFor(
+      (message) => message.type === "odd_locked",
+    );
+    assert.equal(wrong.player, "b");
+    assert.deepEqual(wrong.locked, { a: false, b: true });
+
+    host.send({ type: "game_input", choice: odd1 });
+    const firstResult = await host.waitFor(
+      (message) => message.type === "odd_result",
+    );
+    assert.equal(firstResult.winner, "a");
+    assert.equal(firstResult.oddIndex, odd1);
+    assert.deepEqual(firstResult.boardWins, { a: 1, b: 0 });
+
+    const board2 = await host.waitFor(
+      (message) => message.type === "odd_board" && message.boardIndex === 2,
+      5000,
+    );
+    const odd2 = findOdd(board2.cells);
+    host.send({ type: "game_input", choice: odd2 });
+    const secondResult = await host.waitFor(
+      (message) =>
+        message.type === "odd_result" && message.boardIndex === 2,
+    );
+    assert.equal(secondResult.winner, "a");
+    assert.deepEqual(secondResult.boardWins, { a: 2, b: 0 });
+
+    const ended = await host.waitFor(
+      (message) => message.type === "game_end",
+      5000,
+    );
+    assert.equal(ended.winner, "a");
+    assert.match(ended.detail, /三局两胜/);
+  } finally {
+    for (const client of clients) {
+      try {
+        client.close();
+      } catch {}
+    }
+    await stopServer(child);
+  }
+});
+
+test("blackjack keeps hands private, allows hit and stand, then pays the winner", async () => {
+  const { child, port } = await startServer({ GAME_MODES: "blackjack" });
+  const clients = [];
+  try {
+    const { host, guest } = await openPair(port);
+    clients.push(host, guest);
+
+    host.send({ type: "start_round" });
+    const round = await host.waitFor(
+      (message) => message.type === "round_start",
+    );
+    assert.equal(round.mode.type, "blackjack");
+    assert.equal(Object.hasOwn(round.game, "hands"), false);
+    assert.equal(Object.hasOwn(round.game, "deck"), false);
+
+    const hostDeal = await host.waitFor(
+      (message) => message.type === "blackjack_state" && message.action === "deal",
+    );
+    const guestDeal = await guest.waitFor(
+      (message) => message.type === "blackjack_state" && message.action === "deal",
+    );
+    assert.equal(hostDeal.hand.length, 2);
+    assert.equal(guestDeal.hand.length, 2);
+    assert.equal(hostDeal.opponentCards, null);
+    assert.equal(guestDeal.opponentCards, null);
+    const allCards = [...hostDeal.hand, ...guestDeal.hand].map(
+      (card) => `${card.rank}${card.suit}`,
+    );
+    assert.equal(new Set(allCards).size, 4);
+
+    host.send({ type: "game_input", action: "hit" });
+    const guestSawHit = await guest.waitFor(
+      (message) =>
+        message.type === "blackjack_state" && message.action === "hit",
+    );
+    assert.equal(guestSawHit.player, "a");
+    assert.equal(guestSawHit.hand.length, 2);
+    assert.equal(guestSawHit.opponentCount, 3);
+    assert.equal(guestSawHit.opponentCards, null);
+
+    host.send({ type: "game_input", action: "stand" });
+    guest.send({ type: "game_input", action: "stand" });
+    const result = await host.waitFor(
+      (message) => message.type === "blackjack_result",
+      5000,
+    );
+    assert.ok(result.winner === "a" || result.winner === "b");
+    assert.equal(result.hands.a.length, 3);
+    assert.equal(result.hands.b.length, 2);
+    assert.ok(result.totals.a >= 0 && result.totals.b >= 0);
+
+    const ended = await host.waitFor(
+      (message) => message.type === "game_end",
+      6000,
+    );
+    assert.equal(ended.winner, result.winner);
+    assert.equal(ended.detail, result.detail);
+  } finally {
+    for (const client of clients) {
+      try {
+        client.close();
+      } catch {}
+    }
+    await stopServer(child);
+  }
+});
+
+test("whack-a-mole spawns server-side targets and counts one hit per player", async () => {
+  const { child, port } = await startServer({ GAME_MODES: "mole" });
+  const clients = [];
+  try {
+    const { host, guest } = await openPair(port);
+    clients.push(host, guest);
+
+    host.send({ type: "start_round" });
+    const round = await host.waitFor(
+      (message) => message.type === "round_start",
+    );
+    assert.equal(round.mode.type, "mole");
+    assert.equal(round.game.live, false);
+
+    await host.waitFor((message) => message.type === "mole_live", 5000);
+    const spawn = await host.waitFor(
+      (message) => message.type === "mole_spawn",
+      3000,
+    );
+    assert.ok(spawn.hole >= 0 && spawn.hole < 9);
+
+    host.send({ type: "game_input", choice: spawn.hole });
+    guest.send({ type: "game_input", choice: spawn.hole });
+    host.send({ type: "game_input", choice: spawn.hole });
+
+    const hitA = await host.waitFor(
+      (message) => message.type === "mole_hit" && message.player === "a",
+    );
+    const hitB = await host.waitFor(
+      (message) => message.type === "mole_hit" && message.player === "b",
+    );
+    assert.equal(hitA.hits.a, 1);
+    assert.equal(hitA.hits.b, 0);
+    assert.equal(hitB.hits.b, 1);
+
+    const ended = await host.waitFor(
+      (message) => message.type === "game_end",
+      12000,
+    );
+    assert.ok(ended.winner === "a" || ended.winner === "b");
+    assert.match(ended.detail, /地鼠 1 : 1|双方都敲中 1 只/);
+  } finally {
+    for (const client of clients) {
+      try {
+        client.close();
+      } catch {}
+    }
+    await stopServer(child);
+  }
+});
+
+test("tic-tac-toe enforces turns and ends on a three-in-a-row", async () => {
+  const { child, port } = await startServer({ GAME_MODES: "tictactoe" });
+  const clients = [];
+  try {
+    const { host, guest } = await openPair(port);
+    clients.push(host, guest);
+    const bySlot = { a: host, b: guest };
+
+    host.send({ type: "start_round" });
+    const round = await host.waitFor(
+      (message) => message.type === "round_start",
+    );
+    assert.equal(round.mode.type, "tictactoe");
+    assert.equal(round.game.board.length, 9);
+    const first = round.game.firstPlayer;
+    const second = first === "a" ? "b" : "a";
+
+    // The second player cannot move out of turn.
+    bySlot[second].send({ type: "game_input", choice: 0 });
+    bySlot[first].send({ type: "game_input", choice: 0 });
+    const firstMove = await host.waitFor(
+      (message) => message.type === "tic_state" && message.lastMove === 0,
+    );
+    assert.equal(firstMove.board[0], first);
+    assert.equal(firstMove.turn, second);
+
+    const moves = [
+      [second, 3],
+      [first, 1],
+      [second, 4],
+      [first, 2],
+    ];
+    let finalState = null;
+    for (const [slot, cell] of moves) {
+      bySlot[slot].send({ type: "game_input", choice: cell });
+      finalState = await host.waitFor(
+        (message) =>
+          message.type === "tic_state" && message.lastMove === cell,
+      );
+      assert.equal(finalState.board[cell], slot);
+    }
+    assert.equal(finalState.resolving, true);
+    assert.equal(finalState.winner, first);
+    assert.deepEqual(finalState.winningLine, [0, 1, 2]);
+
+    const ended = await host.waitFor(
+      (message) => message.type === "game_end",
+      5000,
+    );
+    assert.equal(ended.winner, first);
+    assert.match(ended.detail, /连成一线/);
+  } finally {
+    for (const client of clients) {
+      try {
+        client.close();
+      } catch {}
+    }
+    await stopServer(child);
+  }
+});
+
+test("gomoku detects five in a row on the server", async () => {
+  const { child, port } = await startServer({ GAME_MODES: "gomoku" });
+  const clients = [];
+  try {
+    const { host, guest } = await openPair(port);
+    clients.push(host, guest);
+    const bySlot = { a: host, b: guest };
+
+    host.send({ type: "start_round" });
+    const round = await host.waitFor(
+      (message) => message.type === "round_start",
+    );
+    assert.equal(round.mode.type, "gomoku");
+    assert.equal(round.game.size, 11);
+    assert.equal(round.game.board.length, 121);
+    const first = round.game.firstPlayer;
+    const second = first === "a" ? "b" : "a";
+
+    const sequence = [
+      [first, 55],
+      [second, 66],
+      [first, 56],
+      [second, 67],
+      [first, 57],
+      [second, 68],
+      [first, 58],
+      [second, 69],
+      [first, 59],
+    ];
+    let finalState = null;
+    for (const [slot, cell] of sequence) {
+      bySlot[slot].send({ type: "game_input", choice: cell });
+      finalState = await host.waitFor(
+        (message) =>
+          message.type === "gomoku_state" && message.lastMove === cell,
+      );
+      assert.equal(finalState.board[cell], slot);
+    }
+    assert.equal(finalState.winner, first);
+    assert.deepEqual(finalState.winningLine, [55, 56, 57, 58, 59]);
+    assert.equal(finalState.resolving, true);
+
+    const ended = await host.waitFor(
+      (message) => message.type === "game_end",
+      6000,
+    );
+    assert.equal(ended.winner, first);
+    assert.match(ended.detail, /连成五子/);
+  } finally {
+    for (const client of clients) {
+      try {
+        client.close();
+      } catch {}
+    }
+    await stopServer(child);
+  }
+});
