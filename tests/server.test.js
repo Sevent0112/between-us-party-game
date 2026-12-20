@@ -1144,6 +1144,57 @@ test("gomoku detects five in a row on the server", async () => {
   }
 });
 
+test("winner can review a spoken answer directly without waiting for text", async () => {
+  const { child, port } = await startServer({ GAME_MODES: "reaction" });
+  const clients = [];
+  try {
+    const { host, guest } = await openPair(port);
+    clients.push(host, guest);
+
+    await startFirstRound(host, guest);
+    await host.waitFor((message) => message.type === "reaction_signal");
+    host.send({ type: "game_input" });
+    await host.waitFor((message) => message.type === "game_end");
+    const question = await host.waitFor(
+      (message) => message.type === "question" && message.round === 1,
+    );
+    assert.equal(question.winner, "a");
+    assert.equal(question.answer, "");
+
+    host.send({ type: "review_answer", decision: "reject" });
+    const firstReject = await guest.waitFor(
+      (message) => message.type === "answer_rejected",
+    );
+    assert.equal(firstReject.rejections, 1);
+    assert.equal(firstReject.canReject, false);
+
+    host.send({ type: "review_answer", decision: "reject" });
+    const secondReject = await host.waitFor(
+      (message) => message.type === "error",
+    );
+    assert.match(secondReject.message, /最多只能退回一次/);
+
+    // No text was ever submitted: the winner accepts the spoken answer directly.
+    host.send({ type: "review_answer", decision: "accept" });
+    const accepted = await host.waitFor(
+      (message) => message.type === "answer_accepted",
+    );
+    assert.equal(accepted.answer, "");
+    assert.equal(accepted.method, "voice");
+    assert.equal(accepted.winner, "a");
+
+    const roundTwo = await readyUpBoth(host, guest, 2);
+    assert.equal(roundTwo.round, 2);
+  } finally {
+    for (const client of clients) {
+      try {
+        client.close();
+      } catch {}
+    }
+    await stopServer(child);
+  }
+});
+
 test("loser can request one question swap and the winner decides", async () => {
   const { child, port } = await startServer({ GAME_MODES: "reaction" });
   const clients = [];

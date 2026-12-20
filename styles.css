@@ -1769,6 +1769,38 @@ kbd {
   margin-top: auto;
 }
 
+.voice-wait {
+  min-height: 128px;
+}
+
+.voice-wait p {
+  margin-top: 12px;
+}
+
+.voice-review-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: stretch;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.voice-review-actions.single {
+  grid-template-columns: 1fr;
+}
+
+.voice-review-actions .punish-button {
+  width: 100%;
+}
+
+.voice-review-actions .review-reject-button {
+  min-height: 54px;
+}
+
+.voice-review-hint {
+  margin-top: 10px;
+}
+
 .punish-button {
   display: flex;
   align-items: center;
@@ -6031,6 +6063,10 @@ kbd {
 
 @media (max-width: 560px) {
   .answer-buttons {
+    grid-template-columns: 1fr;
+  }
+
+  .voice-review-actions {
     grid-template-columns: 1fr;
   }
 

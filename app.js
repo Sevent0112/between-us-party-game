@@ -1271,6 +1271,8 @@ function handleServerMessage(message) {
         rejections: state.question.rejections || 0,
         canReject: state.question.canReject !== false,
       });
+    } else if (state.room?.status === "question" && state.question) {
+      renderQuestion();
     }
   }
 }
@@ -1629,6 +1631,33 @@ function respondSwap(decision) {
   sounds.lock();
   vibrate(8);
   send({ type: "respond_swap", decision });
+}
+
+function submitVoiceReview(decision) {
+  if (
+    state.room?.status !== "question" ||
+    !state.question ||
+    state.question.winner !== state.you
+  ) {
+    return;
+  }
+  miniGame
+    .querySelectorAll(".voice-review-actions button")
+    .forEach((button) => {
+      button.disabled = true;
+    });
+  const label = miniGame.querySelector(
+    decision === "accept"
+      ? '[data-action="voice-accept"] span'
+      : '[data-action="voice-reject"] span',
+  );
+  if (label) {
+    label.textContent =
+      decision === "accept" ? "正在进入下一局…" : "已退回，等待重答…";
+  }
+  sounds.lock();
+  vibrate(8);
+  send({ type: "review_answer", decision });
 }
 
 function setMiniGameActions(actionHandler, inputHandler = null) {
@@ -3154,11 +3183,11 @@ function questionVerdictText() {
     loserText:
       state.you === loser
         ? rejected
-          ? "对方还不满意，请再认真回答一次。这是最后一次机会，提交后对方只能接受。"
-          : "这张真心话交给你。回答后由对方评价，最多可能会被退回一次。"
+          ? "对方还不满意，请再用语音或文字认真回答一次。这是最后一次机会，之后对方只能接受。"
+          : "这张真心话交给你。可以直接用语音回答，也可以写下来；对方最多可能会退回一次。"
         : rejected
-          ? `你已经把 ${loserName} 的回答退回了一次，现在等对方重新作答。`
-          : `这张真心话交给 ${loserName}。等对方作答后，由你来决定满不满意。`,
+          ? `你已经把 ${loserName} 的回答退回了一次，现在等对方重新作答，这次需要接受。`
+          : `这张真心话交给 ${loserName}。对方可以直接用语音回答；你满意就点「满意 · 进入下一局」。`,
   };
 }
 
@@ -3213,7 +3242,7 @@ function renderQuestion() {
                   ? `
                     <div class="reanswer-banner" role="status">
                       <strong>对方还不满意</strong>
-                      <span>再认真想一想，重新写一个回答吧。这是最后一次机会，提交后对方只能接受。</span>
+                      <span>请再用语音或文字认真回答一次吧。这是最后一次机会，之后对方只能接受。</span>
                     </div>
                   `
                   : ""
@@ -3239,23 +3268,44 @@ function renderQuestion() {
                     <small>${question.swapUsed ? "需要继续回答当前问题" : "需获胜方同意 · 每局 1 次"}</small>
                   </button>
                 </div>
-                <p class="privacy-note">${rejected ? "这是第二次作答，提交后对方只能选择满意。" : "回答会先交给对方评价，最多退回一次；Ctrl / ⌘ + Enter 可快速提交。"}</p>
+                <p class="privacy-note">${rejected ? "这是第二次作答，对方只能选择满意；也可以直接用语音回答。" : "可以直接用语音回答；写文字时按 Ctrl / ⌘ + Enter 提交，对方最多退回一次。"}</p>
               </div>
             `
             : `
-              <div class="remote-answer-wait">
+              <div class="remote-answer-wait voice-wait">
                 <span class="waiting-pulse"></span>
                 <p>${
                   rejected
                     ? "你选择了不满意，正在等对方重新回答"
-                    : `正在等 ${escapeHTML(state.room.players[question.loser]?.name || "对方")} 回答`
+                    : `正在听 ${escapeHTML(state.room.players[question.loser]?.name || "对方")} 回答`
                 }</p>
                 <small>${
                   rejected
-                    ? "这是第二次回答，这次需要接受，不能再退回。"
-                    : "作答后由你评价：满意进入下一局，不满意可退回一次；对方也可申请换题一次，需要你同意。"
+                    ? "这是第二次回答，这次需要接受，不能再退回；对方也可以用文字补充。"
+                    : "对方可以直接用语音回答；你满意就点进入下一局，不满意可以退回一次让对方重新回答。"
                 }</small>
               </div>
+              <div class="voice-review-actions ${rejected ? "single" : ""}">
+                <button class="punish-button review-accept-button" type="button" data-action="voice-accept">
+                  <span>满意 · 进入下一局</span>
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h13M13 6l6 6-6 6"/></svg>
+                </button>
+                ${
+                  rejected
+                    ? ""
+                    : `
+                      <button class="review-reject-button" type="button" data-action="voice-reject">
+                        <span>不满意 · 请对方重新回答</span>
+                        <small>每题只能用一次</small>
+                      </button>
+                    `
+                }
+              </div>
+              <p class="review-hint voice-review-hint">${
+                rejected
+                  ? "已经退回过一次，这次需要接受对方的口头或文字回答。"
+                  : "不需要等文字提交：对方用语音回答，你满意就可以直接进入下一局。"
+              }</p>
             `
         }
       </section>
@@ -4014,6 +4064,10 @@ function handleAction(action, dataset = {}) {
     respondSwap("accept");
   } else if (action === "deny-swap") {
     respondSwap("deny");
+  } else if (action === "voice-accept") {
+    submitVoiceReview("accept");
+  } else if (action === "voice-reject") {
+    submitVoiceReview("reject");
   } else if (action === "edit-name") {
     state.editingName = true;
     renderLobby();

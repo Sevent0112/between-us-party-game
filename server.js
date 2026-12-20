@@ -3034,7 +3034,10 @@ function handleMessage(socket, message) {
   }
 
   if (message.type === "review_answer") {
-    if (room.phase !== "answer_submitted" || !room.question?.answer) {
+    if (
+      (room.phase !== "question" && room.phase !== "answer_submitted") ||
+      !room.question
+    ) {
       return;
     }
     if (room.question.winner !== slot) {
@@ -3072,7 +3075,8 @@ function handleMessage(socket, message) {
       round: previousRound,
       winner: room.question.winner,
       loser: room.question.loser,
-      answer: room.question.answer,
+      answer: room.question.answer || "",
+      method: room.question.answer ? "text" : "voice",
     };
     broadcast(room, { type: "answer_accepted", ...reviewed });
     room.round += 1;
