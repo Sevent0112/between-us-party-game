@@ -3741,7 +3741,7 @@ async function shareInvite() {
   if (navigator.share) {
     try {
       await navigator.share({
-        title: "Between Us · 双人小游戏",
+        title: "Between Us · 双人默契派对",
         text: "来和我玩一局，房间已经开好了。",
         url,
       });
@@ -4251,9 +4251,6 @@ if (savedNickname) {
 }
 if (invitedRoom) {
   roomCodeInput.value = invitedRoom;
-  document.querySelector("#setupTitle").textContent = "朋友喊你来一局";
-  document.querySelector(".room-entry-card .card-lead").textContent =
-    `房间 ${invitedRoom} 正在等你。取好昵称后直接加入。`;
   window.setTimeout(() => nicknameInput.select(), 300);
 } else {
   roomCodeInput.value = "";
