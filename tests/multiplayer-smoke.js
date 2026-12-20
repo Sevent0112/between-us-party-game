@@ -112,7 +112,7 @@ async function run() {
 
   const end = await host.waitFor(
     (message) => message.type === "game_end",
-    22000,
+    40000,
   );
   assert.ok(end.winner === "a" || end.winner === "b");
   assert.ok(end.scores.a + end.scores.b >= 1);
@@ -122,6 +122,7 @@ async function run() {
     5000,
   );
   const loser = question.loser === "a" ? host : guest;
+  const winner = question.winner === "a" ? host : guest;
   loser.send({ type: "submit_answer", answer: "这是联机流程测试回答。" });
   const submitted = await guest.waitFor(
     (message) => message.type === "answer_submitted",
@@ -129,7 +130,7 @@ async function run() {
   );
   assert.equal(submitted.answer, "这是联机流程测试回答。");
 
-  loser.send({ type: "next_round" });
+  winner.send({ type: "review_answer", decision: "accept" });
   const nextRound = await host.waitFor(
     (message) => message.type === "round_start" && message.round === 2,
     5000,

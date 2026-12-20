@@ -64,6 +64,34 @@ const MODES = {
     description: "指针同时前进，在靠近金色中心时按停。每人只有一次机会。",
     duration: "约 7 秒",
   },
+  dice: {
+    type: "dice",
+    tag: "手气 · LUCK",
+    title: "摇色子比大小",
+    description: "双方各摇一颗色子，点数大的获胜。平局就重新再摇一轮。",
+    duration: "一点定胜负",
+  },
+  rps: {
+    type: "rps",
+    tag: "心理 · DUEL",
+    title: "石头剪刀布",
+    description: "同时亮出石头、剪刀或布，赢过对方的手势。平局就再猜一次。",
+    duration: "三选一对决",
+  },
+  quiz: {
+    type: "quiz",
+    tag: "脑力 · BRAIN",
+    title: "心算抢答",
+    description: "同一道算术题，谁先选出正确答案谁赢；选错会暂时失去这一题的作答机会。",
+    duration: "4 选 1 抢答",
+  },
+  coin: {
+    type: "coin",
+    tag: "运气 · COIN",
+    title: "幸运硬币",
+    description: "各自猜正反面，再由服务器抛出硬币。两人猜得不一样时，猜中的一方获胜；猜成一样就重新抛。",
+    duration: "猜正反",
+  },
 };
 
 const QUESTIONS = [
@@ -104,6 +132,10 @@ function parseModePool(value) {
 }
 
 const MODE_POOL = parseModePool(process.env.GAME_MODES);
+
+const RPS_CHOICES = { rock: "石头", scissors: "剪刀", paper: "布" };
+const RPS_BEATS = { rock: "scissors", scissors: "paper", paper: "rock" };
+const COIN_FACES = { heads: "正面", tails: "反面" };
 
 const STATIC_FILES = new Map([
   ["/", { file: "index.html", type: "text/html; charset=utf-8" }],
@@ -322,6 +354,49 @@ function serializeGame(room) {
       resolved: game.resolved,
     };
   }
+  if (game.type === "dice") {
+    return {
+      type: game.type,
+      rolls: game.rolls,
+      resolving: game.resolving,
+      tieRounds: game.tieRounds,
+    };
+  }
+  if (game.type === "rps") {
+    return {
+      type: game.type,
+      locked: { a: Boolean(game.picks.a), b: Boolean(game.picks.b) },
+      // Choices stay hidden until both players have committed.
+      picks: game.resolving ? { ...game.picks } : { a: null, b: null },
+      resolving: game.resolving,
+      tieRounds: game.tieRounds,
+    };
+  }
+  if (game.type === "quiz") {
+    return {
+      type: game.type,
+      index: game.index,
+      maxQuestions: game.maxQuestions,
+      prompt: game.prompt,
+      options: game.options,
+      locked: game.locked,
+      resolved: game.resolved,
+      resolving: game.resolving,
+      // Never reveal the correct option while players are still answering.
+      correctIndex:
+        game.resolved || game.resolving ? game.answer : null,
+    };
+  }
+  if (game.type === "coin") {
+    return {
+      type: game.type,
+      locked: { a: Boolean(game.picks.a), b: Boolean(game.picks.b) },
+      picks: game.resolving ? { ...game.picks } : { a: null, b: null },
+      face: game.face,
+      resolving: game.resolving,
+      tieRounds: game.tieRounds,
+    };
+  }
   return {
     type: game.type,
     startAt: game.startAt,
@@ -378,9 +453,23 @@ function sendCurrentState(room, socket) {
         loser: room.question.loser,
         winner: room.question.winner,
         answer: room.question.answer,
+        rejections: room.question.rejections || 0,
+        canReject: (room.question.rejections || 0) < 1,
       });
     }
   }
+}
+
+function pickMode(room) {
+  const history = Array.isArray(room.modeHistory) ? room.modeHistory : [];
+  const avoidCount = Math.min(
+    history.length,
+    Math.max(0, MODE_POOL.length - 1),
+    3,
+  );
+  const excluded = new Set(history.slice(-avoidCount));
+  const choices = MODE_POOL.filter((type) => !excluded.has(type));
+  return randomItem(choices.length ? choices : MODE_POOL);
 }
 
 function startRound(room) {
@@ -396,12 +485,14 @@ function startRound(room) {
   room.lastResult = null;
   room.question = null;
 
-  let choices = MODE_POOL.filter((type) => type !== room.lastMode);
-  if (!choices.length) {
-    choices = MODE_POOL;
+  const type = pickMode(room);
+  if (!Array.isArray(room.modeHistory)) {
+    room.modeHistory = [];
   }
-  const type = randomItem(choices);
-  room.lastMode = type;
+  room.modeHistory.push(type);
+  if (room.modeHistory.length > 8) {
+    room.modeHistory.shift();
+  }
   const now = Date.now();
 
   if (type === "reaction") {
@@ -430,7 +521,7 @@ function startRound(room) {
       resolved: false,
       lastSprintWinner: null,
     };
-  } else {
+  } else if (type === "precision") {
     room.game = {
       type,
       startAt: now + 700,
@@ -438,6 +529,40 @@ function startRound(room) {
       target: 28 + crypto.randomInt(48),
       locks: { a: null, b: null },
       lockTimes: { a: null, b: null },
+    };
+  } else if (type === "dice") {
+    room.game = {
+      type,
+      rolls: { a: null, b: null },
+      resolving: false,
+      tieRounds: 0,
+    };
+  } else if (type === "rps") {
+    room.game = {
+      type,
+      picks: { a: null, b: null },
+      resolving: false,
+      tieRounds: 0,
+    };
+  } else if (type === "quiz") {
+    room.game = {
+      type,
+      index: 0,
+      maxQuestions: 3,
+      prompt: "",
+      options: [],
+      answer: -1,
+      locked: { a: false, b: false },
+      resolved: false,
+      resolving: false,
+    };
+  } else {
+    room.game = {
+      type: "coin",
+      picks: { a: null, b: null },
+      face: null,
+      resolving: false,
+      tieRounds: 0,
     };
   }
 
@@ -477,6 +602,14 @@ function startRound(room) {
       () => finishPrecision(room),
       Math.max(0, room.game.endAt - now),
     );
+  } else if (type === "dice") {
+    armDiceTimeout(room);
+  } else if (type === "rps") {
+    armRpsTimeout(room);
+  } else if (type === "quiz") {
+    scheduleRoom(room, () => beginQuizQuestion(room), 700);
+  } else if (type === "coin") {
+    armCoinTimeout(room);
   }
 
   return true;
@@ -626,6 +759,414 @@ function finishPrecision(room) {
   finishRound(room, winner, detail);
 }
 
+function armDiceTimeout(room) {
+  clearModeTimer(room);
+  room.modeTimer = scheduleRoom(
+    room,
+    () => {
+      room.modeTimer = null;
+      const game = room.game;
+      if (
+        room.phase !== "playing" ||
+        game?.type !== "dice" ||
+        game.resolving
+      ) {
+        return;
+      }
+      for (const slot of ["a", "b"]) {
+        if (game.rolls[slot] === null) {
+          game.rolls[slot] = crypto.randomInt(1, 7);
+          broadcast(room, {
+            type: "dice_rolled",
+            player: slot,
+            value: game.rolls[slot],
+            rolls: game.rolls,
+            auto: true,
+          });
+        }
+      }
+      resolveDice(room);
+    },
+    9000,
+  );
+}
+
+function resolveDice(room) {
+  const game = room.game;
+  if (
+    room.phase !== "playing" ||
+    game?.type !== "dice" ||
+    game.resolving ||
+    game.rolls.a === null ||
+    game.rolls.b === null
+  ) {
+    return;
+  }
+  clearModeTimer(room);
+  if (game.rolls.a === game.rolls.b) {
+    game.resolving = true;
+    broadcast(room, {
+      type: "dice_tie",
+      rolls: game.rolls,
+      tieRounds: game.tieRounds,
+      at: Date.now(),
+    });
+    room.modeTimer = scheduleRoom(
+      room,
+      () => {
+        room.modeTimer = null;
+        if (room.phase !== "playing" || room.game?.type !== "dice") {
+          return;
+        }
+        game.rolls = { a: null, b: null };
+        game.resolving = false;
+        game.tieRounds += 1;
+        broadcast(room, {
+          type: "dice_reset",
+          tieRounds: game.tieRounds,
+          at: Date.now(),
+        });
+        armDiceTimeout(room);
+      },
+      1800,
+    );
+    return;
+  }
+  const winner = game.rolls.a > game.rolls.b ? "a" : "b";
+  finishRound(
+    room,
+    winner,
+    `色子 ${game.rolls.a} : ${game.rolls.b}，${room.players[winner].name} 点数更大。`,
+  );
+}
+
+function armRpsTimeout(room) {
+  clearModeTimer(room);
+  room.modeTimer = scheduleRoom(
+    room,
+    () => {
+      room.modeTimer = null;
+      const game = room.game;
+      if (
+        room.phase !== "playing" ||
+        game?.type !== "rps" ||
+        game.resolving
+      ) {
+        return;
+      }
+      const options = Object.keys(RPS_CHOICES);
+      let autoPicked = false;
+      for (const slot of ["a", "b"]) {
+        if (game.picks[slot] === null) {
+          game.picks[slot] = randomItem(options);
+          autoPicked = true;
+        }
+      }
+      if (autoPicked) {
+        broadcast(room, {
+          type: "rps_locked",
+          locked: { a: Boolean(game.picks.a), b: Boolean(game.picks.b) },
+          auto: true,
+        });
+        resolveRps(room);
+      }
+    },
+    10000,
+  );
+}
+
+function resolveRps(room) {
+  const game = room.game;
+  if (
+    room.phase !== "playing" ||
+    game?.type !== "rps" ||
+    game.resolving ||
+    !game.picks.a ||
+    !game.picks.b
+  ) {
+    return;
+  }
+  clearModeTimer(room);
+  game.resolving = true;
+  const choices = { ...game.picks };
+  if (choices.a === choices.b) {
+    broadcast(room, {
+      type: "rps_result",
+      choices,
+      winner: null,
+      tie: true,
+      tieRounds: game.tieRounds,
+      at: Date.now(),
+    });
+    room.modeTimer = scheduleRoom(
+      room,
+      () => {
+        room.modeTimer = null;
+        if (room.phase !== "playing" || room.game?.type !== "rps") {
+          return;
+        }
+        game.picks = { a: null, b: null };
+        game.resolving = false;
+        game.tieRounds += 1;
+        broadcast(room, {
+          type: "rps_reset",
+          tieRounds: game.tieRounds,
+          at: Date.now(),
+        });
+        armRpsTimeout(room);
+      },
+      1900,
+    );
+    return;
+  }
+  const winner = RPS_BEATS[choices.a] === choices.b ? "a" : "b";
+  const detail = `${RPS_CHOICES[choices.a]} 对 ${RPS_CHOICES[choices.b]}，${room.players[winner].name} 赢下这一手。`;
+  broadcast(room, {
+    type: "rps_result",
+    choices,
+    winner,
+    tie: false,
+    tieRounds: game.tieRounds,
+    at: Date.now(),
+  });
+  room.modeTimer = scheduleRoom(
+    room,
+    () => {
+      room.modeTimer = null;
+      finishRound(room, winner, detail);
+    },
+    1600,
+  );
+}
+
+function armCoinTimeout(room) {
+  clearModeTimer(room);
+  room.modeTimer = scheduleRoom(
+    room,
+    () => {
+      room.modeTimer = null;
+      const game = room.game;
+      if (
+        room.phase !== "playing" ||
+        game?.type !== "coin" ||
+        game.resolving
+      ) {
+        return;
+      }
+      const options = Object.keys(COIN_FACES);
+      let autoPicked = false;
+      for (const slot of ["a", "b"]) {
+        if (game.picks[slot] === null) {
+          game.picks[slot] = randomItem(options);
+          autoPicked = true;
+        }
+      }
+      if (autoPicked) {
+        broadcast(room, {
+          type: "coin_locked",
+          locked: { a: Boolean(game.picks.a), b: Boolean(game.picks.b) },
+          auto: true,
+        });
+        resolveCoin(room);
+      }
+    },
+    10000,
+  );
+}
+
+function resolveCoin(room) {
+  const game = room.game;
+  if (
+    room.phase !== "playing" ||
+    game?.type !== "coin" ||
+    game.resolving ||
+    !game.picks.a ||
+    !game.picks.b
+  ) {
+    return;
+  }
+  clearModeTimer(room);
+  game.resolving = true;
+  const picks = { ...game.picks };
+  const face = randomItem(Object.keys(COIN_FACES));
+  game.face = face;
+  const correctA = picks.a === face;
+  const correctB = picks.b === face;
+  if (correctA === correctB) {
+    broadcast(room, {
+      type: "coin_result",
+      picks,
+      face,
+      winner: null,
+      tie: true,
+      tieRounds: game.tieRounds,
+      at: Date.now(),
+    });
+    room.modeTimer = scheduleRoom(
+      room,
+      () => {
+        room.modeTimer = null;
+        if (room.phase !== "playing" || room.game?.type !== "coin") {
+          return;
+        }
+        game.picks = { a: null, b: null };
+        game.face = null;
+        game.resolving = false;
+        game.tieRounds += 1;
+        broadcast(room, {
+          type: "coin_reset",
+          tieRounds: game.tieRounds,
+          at: Date.now(),
+        });
+        armCoinTimeout(room);
+      },
+      2300,
+    );
+    return;
+  }
+  const winner = correctA ? "a" : "b";
+  const detail = `硬币落在「${COIN_FACES[face]}」，${room.players[winner].name} 猜中了。`;
+  broadcast(room, {
+    type: "coin_result",
+    picks,
+    face,
+    winner,
+    tie: false,
+    tieRounds: game.tieRounds,
+    at: Date.now(),
+  });
+  room.modeTimer = scheduleRoom(
+    room,
+    () => {
+      room.modeTimer = null;
+      finishRound(room, winner, detail);
+    },
+    2000,
+  );
+}
+
+function shuffled(items) {
+  const copy = [...items];
+  for (let index = copy.length - 1; index > 0; index -= 1) {
+    const swap = crypto.randomInt(index + 1);
+    [copy[index], copy[swap]] = [copy[swap], copy[index]];
+  }
+  return copy;
+}
+
+function createQuizQuestion() {
+  const operator = randomItem(["+", "+", "−", "−", "×"]);
+  let left;
+  let right;
+  let result;
+  if (operator === "+") {
+    left = 12 + crypto.randomInt(78);
+    right = 11 + crypto.randomInt(78);
+    result = left + right;
+  } else if (operator === "−") {
+    left = 35 + crypto.randomInt(61);
+    right = 11 + crypto.randomInt(left - 20);
+    result = left - right;
+  } else {
+    left = 3 + crypto.randomInt(8);
+    right = 3 + crypto.randomInt(8);
+    result = left * right;
+  }
+
+  const values = new Set([result]);
+  while (values.size < 4) {
+    const distance = crypto.randomInt(1, 13) * (crypto.randomInt(2) ? 1 : -1);
+    const candidate = result + distance;
+    if (candidate >= 0) {
+      values.add(candidate);
+    }
+  }
+  const options = shuffled([...values]);
+  return {
+    prompt: `${left} ${operator} ${right}`,
+    options,
+    answer: options.indexOf(result),
+  };
+}
+
+function revealQuiz(room, extra) {
+  const game = room.game;
+  clearModeTimer(room);
+  game.resolving = true;
+  broadcast(room, {
+    type: "quiz_result",
+    index: game.index,
+    correctIndex: game.answer,
+    correctValue: game.options[game.answer],
+    locked: { ...game.locked },
+    ...extra,
+  });
+}
+
+function finishQuizExhausted(room) {
+  if (room.phase !== "playing" || room.game?.type !== "quiz") {
+    return;
+  }
+  const winner = randomItem(["a", "b"]);
+  finishRound(
+    room,
+    winner,
+    `三道题都没人答对，${room.players[winner].name} 被幸运女神选中。`,
+  );
+}
+
+function beginQuizQuestion(room) {
+  const game = room.game;
+  if (room.phase !== "playing" || game?.type !== "quiz") {
+    return;
+  }
+  room.modeTimer = null;
+  if (game.index >= game.maxQuestions) {
+    finishQuizExhausted(room);
+    return;
+  }
+  game.index += 1;
+  const question = createQuizQuestion();
+  game.prompt = question.prompt;
+  game.options = question.options;
+  game.answer = question.answer;
+  game.locked = { a: false, b: false };
+  game.resolved = false;
+  game.resolving = false;
+  broadcast(room, {
+    type: "quiz_question",
+    index: game.index,
+    maxQuestions: game.maxQuestions,
+    prompt: game.prompt,
+    options: game.options,
+    at: Date.now(),
+  });
+  room.modeTimer = scheduleRoom(
+    room,
+    () => {
+      room.modeTimer = null;
+      if (
+        room.phase !== "playing" ||
+        game.type !== "quiz" ||
+        game.resolved ||
+        game.resolving
+      ) {
+        return;
+      }
+      revealQuiz(room, { winner: null, timeout: true });
+      room.modeTimer = scheduleRoom(
+        room,
+        () => {
+          room.modeTimer = null;
+          beginQuizQuestion(room);
+        },
+        1800,
+      );
+    },
+    9000,
+  );
+}
+
 function showQuestion(room) {
   if (room.phase !== "result" || !room.lastResult) {
     return;
@@ -649,6 +1190,7 @@ function showQuestion(room) {
     tag: question.tag,
     text: question.text,
     answer: "",
+    rejections: 0,
   };
 
   broadcast(room, {
@@ -659,7 +1201,7 @@ function showQuestion(room) {
   sendRoomState(room);
 }
 
-function handleGameInput(room, slot) {
+function handleGameInput(room, slot, message = {}) {
   if (room.phase !== "playing" || !room.game) {
     return;
   }
@@ -747,6 +1289,115 @@ function handleGameInput(room, slot) {
     if (game.locks.a !== null && game.locks.b !== null) {
       finishPrecision(room);
     }
+    return;
+  }
+
+  if (game.type === "dice") {
+    if (game.resolving || game.rolls[slot] !== null) {
+      return;
+    }
+    game.rolls[slot] = crypto.randomInt(1, 7);
+    broadcast(room, {
+      type: "dice_rolled",
+      player: slot,
+      value: game.rolls[slot],
+      rolls: game.rolls,
+      auto: false,
+    });
+    resolveDice(room);
+    return;
+  }
+
+  if (game.type === "rps") {
+    if (game.resolving || game.picks[slot] !== null) {
+      return;
+    }
+    const choice = message.choice;
+    if (typeof choice !== "string" || !Object.hasOwn(RPS_CHOICES, choice)) {
+      return;
+    }
+    game.picks[slot] = choice;
+    broadcast(room, {
+      type: "rps_locked",
+      player: slot,
+      locked: { a: Boolean(game.picks.a), b: Boolean(game.picks.b) },
+      auto: false,
+    });
+    if (game.picks.a && game.picks.b) {
+      resolveRps(room);
+    }
+    return;
+  }
+
+  if (game.type === "coin") {
+    if (game.resolving || game.picks[slot] !== null) {
+      return;
+    }
+    const choice = message.choice;
+    if (typeof choice !== "string" || !Object.hasOwn(COIN_FACES, choice)) {
+      return;
+    }
+    game.picks[slot] = choice;
+    broadcast(room, {
+      type: "coin_locked",
+      player: slot,
+      locked: { a: Boolean(game.picks.a), b: Boolean(game.picks.b) },
+      auto: false,
+    });
+    if (game.picks.a && game.picks.b) {
+      resolveCoin(room);
+    }
+    return;
+  }
+
+  if (game.type === "quiz") {
+    if (game.resolving || game.resolved || !game.prompt) {
+      return;
+    }
+    const choice = Number(message.choice);
+    if (
+      !Number.isInteger(choice) ||
+      choice < 0 ||
+      choice >= game.options.length ||
+      game.locked[slot]
+    ) {
+      return;
+    }
+    if (choice === game.answer) {
+      game.resolved = true;
+      revealQuiz(room, { winner: slot, timeout: false });
+      room.modeTimer = scheduleRoom(
+        room,
+        () => {
+          room.modeTimer = null;
+          finishRound(
+            room,
+            slot,
+            `${room.players[slot].name} 抢先算出 ${game.prompt} = ${game.options[game.answer]}。`,
+          );
+        },
+        1500,
+      );
+    } else {
+      game.locked[slot] = true;
+      broadcast(room, {
+        type: "quiz_locked",
+        player: slot,
+        locked: { ...game.locked },
+        choice,
+      });
+      if (game.locked.a && game.locked.b) {
+        revealQuiz(room, { winner: null, timeout: false });
+        room.modeTimer = scheduleRoom(
+          room,
+          () => {
+            room.modeTimer = null;
+            beginQuizQuestion(room);
+          },
+          2100,
+        );
+      }
+    }
   }
 }
 
@@ -756,7 +1407,7 @@ function resetRoomToWaiting(room, remainingSlot) {
   room.phase = "waiting";
   room.round = 1;
   room.game = null;
-  room.lastMode = null;
+  room.modeHistory = [];
   room.lastQuestion = null;
   room.lastResult = null;
   room.question = null;
@@ -812,7 +1463,7 @@ function handleMessage(socket, message) {
       phase: "waiting",
       players: { a: makePlayer(message.name), b: null },
       game: null,
-      lastMode: null,
+      modeHistory: [],
       lastQuestion: null,
       lastResult: null,
       question: null,
@@ -900,7 +1551,7 @@ function handleMessage(socket, message) {
   }
 
   if (message.type === "game_input") {
-    handleGameInput(room, slot);
+    handleGameInput(room, slot, message);
     return;
   }
 
@@ -926,19 +1577,63 @@ function handleMessage(socket, message) {
       loser: room.question.loser,
       winner: room.question.winner,
       answer,
+      rejections: room.question.rejections || 0,
+      canReject: (room.question.rejections || 0) < 1,
     });
     sendRoomState(room);
     return;
   }
 
-  if (message.type === "next_round") {
+  if (message.type === "review_answer") {
     if (room.phase !== "answer_submitted" || !room.question?.answer) {
       return;
     }
+    if (room.question.winner !== slot) {
+      sendError(socket, "这一题由获胜方来决定满不满意。");
+      return;
+    }
+    const decision = message.decision;
+    if (decision === "reject") {
+      if ((room.question.rejections || 0) >= 1) {
+        sendError(socket, "每一题最多只能退回一次，这次需要接受对方的回答。");
+        return;
+      }
+      room.question.rejections = 1;
+      room.question.answer = "";
+      room.phase = "question";
+      broadcast(room, {
+        type: "answer_rejected",
+        round: room.round,
+        winner: room.question.winner,
+        loser: room.question.loser,
+        tag: room.question.tag,
+        text: room.question.text,
+        rejections: 1,
+        canReject: false,
+      });
+      sendRoomState(room);
+      return;
+    }
+    if (decision !== "accept") {
+      return;
+    }
+    const previousRound = room.round;
+    const reviewed = {
+      round: previousRound,
+      winner: room.question.winner,
+      loser: room.question.loser,
+      answer: room.question.answer,
+    };
+    if (!room.players.a?.connected || !room.players.b?.connected) {
+      sendError(socket, "对方暂时离线，等重新连接后再继续。");
+      sendRoomState(room);
+      return;
+    }
+    broadcast(room, { type: "answer_accepted", ...reviewed });
     room.round += 1;
     room.phase = "waiting";
     if (!startRound(room)) {
-      room.round -= 1;
+      room.round = previousRound;
       room.phase = "answer_submitted";
       sendError(socket, "对方暂时离线，等重新连接后再继续。");
       sendRoomState(room);

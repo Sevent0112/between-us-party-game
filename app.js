@@ -24,6 +24,26 @@ const COLORS = {
   b: { name: "潮蓝", value: "#2e6576", key: "L" },
 };
 
+const DICE_PIPS = {
+  1: [5],
+  2: [1, 9],
+  3: [1, 5, 9],
+  4: [1, 3, 7, 9],
+  5: [1, 3, 5, 7, 9],
+  6: [1, 3, 4, 6, 7, 9],
+};
+
+const RPS_META = {
+  rock: { label: "石头", symbol: "✊", hint: "1" },
+  scissors: { label: "剪刀", symbol: "✌", hint: "2" },
+  paper: { label: "布", symbol: "✋", hint: "3" },
+};
+
+const COIN_META = {
+  heads: { label: "正面", glyph: "正" },
+  tails: { label: "反面", glyph: "反" },
+};
+
 function readStoredFlag(key, fallback) {
   try {
     const value = window.localStorage.getItem(key);
@@ -53,6 +73,8 @@ const state = {
   mode: null,
   game: null,
   question: null,
+  pendingChoice: null,
+  quizPicks: { a: null, b: null },
   editingName: false,
   clockOffset: 0,
   animationFrame: null,
@@ -196,6 +218,9 @@ const sounds = {
 
 function vibrate(pattern) {
   try {
+    if (navigator.userActivation && !navigator.userActivation.hasBeenActive) {
+      return;
+    }
     navigator.vibrate?.(pattern);
   } catch {
     // Vibration is a progressive enhancement; unsupported browsers ignore it.
@@ -512,6 +537,204 @@ function handleServerMessage(message) {
     return;
   }
 
+  if (message.type === "dice_rolled") {
+    if (state.game?.type === "dice") {
+      state.game.rolls = message.rolls;
+      state.game.freshRoll = message.player;
+      state.game.autoRolled = Boolean(message.auto);
+      renderDice({ mode: state.mode, game: state.game });
+      if (message.player === state.you) {
+        sounds.lock();
+        vibrate(14);
+      } else {
+        sounds.countdown();
+      }
+    }
+    return;
+  }
+
+  if (message.type === "dice_tie") {
+    if (state.game?.type === "dice") {
+      state.game.rolls = message.rolls;
+      state.game.resolving = true;
+      state.game.tieRounds = message.tieRounds;
+      renderDice({ mode: state.mode, game: state.game });
+      sounds.wrong();
+      vibrate(20);
+    }
+    return;
+  }
+
+  if (message.type === "dice_reset") {
+    if (state.game?.type === "dice") {
+      state.game.rolls = { a: null, b: null };
+      state.game.resolving = false;
+      state.game.tieRounds = message.tieRounds;
+      state.game.freshRoll = null;
+      state.game.autoRolled = false;
+      renderDice({ mode: state.mode, game: state.game });
+      sounds.countdown();
+      showToast(`平局，重新摇第 ${message.tieRounds} 次`);
+    }
+    return;
+  }
+
+  if (message.type === "rps_locked") {
+    if (state.game?.type === "rps") {
+      state.game.locked = message.locked;
+      renderRps({ mode: state.mode, game: state.game });
+    }
+    return;
+  }
+
+  if (message.type === "rps_result") {
+    if (state.game?.type === "rps") {
+      state.game.resolving = true;
+      state.game.picks = message.choices;
+      state.game.locked = { a: true, b: true };
+      state.game.winner = message.winner;
+      state.game.tie = message.tie;
+      state.game.tieRounds = message.tieRounds;
+      renderRps({ mode: state.mode, game: state.game });
+      if (message.winner === state.you) {
+        sounds.correct();
+        vibrate(24);
+      } else if (message.tie) {
+        sounds.countdown();
+      } else {
+        sounds.wrong();
+        vibrate(16);
+      }
+    }
+    return;
+  }
+
+  if (message.type === "rps_reset") {
+    if (state.game?.type === "rps") {
+      state.game.picks = { a: null, b: null };
+      state.game.locked = { a: false, b: false };
+      state.game.resolving = false;
+      state.game.winner = null;
+      state.game.tie = false;
+      state.game.tieRounds = message.tieRounds;
+      state.pendingChoice = null;
+      renderRps({ mode: state.mode, game: state.game });
+      sounds.countdown();
+      showToast("平局，再猜一次");
+    }
+    return;
+  }
+
+  if (message.type === "coin_locked") {
+    if (state.game?.type === "coin") {
+      state.game.locked = message.locked;
+      renderCoin({ mode: state.mode, game: state.game });
+    }
+    return;
+  }
+
+  if (message.type === "coin_result") {
+    if (state.game?.type === "coin") {
+      state.game.resolving = true;
+      state.game.picks = message.picks;
+      state.game.locked = { a: true, b: true };
+      state.game.face = message.face;
+      state.game.winner = message.winner;
+      state.game.tie = message.tie;
+      state.game.tieRounds = message.tieRounds;
+      renderCoin({ mode: state.mode, game: state.game });
+      if (message.winner === state.you) {
+        sounds.correct();
+        vibrate(24);
+      } else if (message.tie) {
+        sounds.countdown();
+      } else {
+        sounds.wrong();
+        vibrate(16);
+      }
+    }
+    return;
+  }
+
+  if (message.type === "coin_reset") {
+    if (state.game?.type === "coin") {
+      state.game.picks = { a: null, b: null };
+      state.game.locked = { a: false, b: false };
+      state.game.face = null;
+      state.game.resolving = false;
+      state.game.winner = null;
+      state.game.tie = false;
+      state.game.tieRounds = message.tieRounds;
+      state.pendingChoice = null;
+      renderCoin({ mode: state.mode, game: state.game });
+      sounds.countdown();
+      showToast("你们想到一块去了，重新抛一次");
+    }
+    return;
+  }
+
+  if (message.type === "quiz_question") {
+    if (state.game?.type === "quiz") {
+      state.game.index = message.index;
+      state.game.maxQuestions = message.maxQuestions;
+      state.game.prompt = message.prompt;
+      state.game.options = message.options;
+      state.game.locked = { a: false, b: false };
+      state.game.resolved = false;
+      state.game.resolving = false;
+      state.game.correctIndex = null;
+      state.game.winner = null;
+      state.quizPicks = { a: null, b: null };
+      state.pendingChoice = null;
+      renderQuiz({ mode: state.mode, game: state.game });
+      sounds.countdown();
+      vibrate(8);
+    }
+    return;
+  }
+
+  if (message.type === "quiz_locked") {
+    if (state.game?.type === "quiz") {
+      state.game.locked = message.locked;
+      if (message.player) {
+        state.quizPicks[message.player] = message.choice;
+      }
+      renderQuiz({ mode: state.mode, game: state.game });
+      if (message.player === state.you) {
+        sounds.wrong();
+        vibrate(18);
+      } else {
+        sounds.countdown();
+        showToast("对方选错了，这道题交给你");
+      }
+    }
+    return;
+  }
+
+  if (message.type === "quiz_result") {
+    if (state.game?.type === "quiz") {
+      state.game.resolving = true;
+      state.game.resolved = Boolean(message.winner);
+      state.game.correctIndex = message.correctIndex;
+      state.game.winner = message.winner;
+      state.game.timeout = Boolean(message.timeout);
+      state.game.locked = message.locked || state.game.locked;
+      if (message.winner) {
+        state.quizPicks[message.winner] = message.correctIndex;
+      }
+      renderQuiz({ mode: state.mode, game: state.game });
+      if (message.winner === state.you) {
+        sounds.correct();
+        vibrate(24);
+      } else if (message.winner) {
+        sounds.lose();
+      } else {
+        sounds.wrong();
+      }
+    }
+    return;
+  }
+
   if (message.type === "game_end") {
     showGameEnd(message);
     return;
@@ -520,6 +743,7 @@ function handleServerMessage(message) {
   if (message.type === "question") {
     state.question = message;
     state.game = null;
+    state.pendingChoice = null;
     stopAnimation();
     updateRoomHeader();
     renderQuestion();
@@ -530,8 +754,35 @@ function handleServerMessage(message) {
   if (message.type === "answer_submitted") {
     if (state.question) {
       state.question.answer = message.answer;
+      state.question.rejections = message.rejections || 0;
+      state.question.canReject = Boolean(message.canReject);
     }
     renderAnswerSubmitted(message);
+    return;
+  }
+
+  if (message.type === "answer_rejected") {
+    if (state.question) {
+      state.question.answer = "";
+      state.question.rejections = message.rejections || 1;
+      state.question.canReject = false;
+    }
+    updateRoomHeader();
+    renderQuestion();
+    if (state.you === message.loser) {
+      sounds.wrong();
+      vibrate(20);
+      showToast("对方还不满意，请再认真回答一次", 3000);
+    } else {
+      sounds.toggle();
+      showToast("已退回，等待对方重新作答", 2800);
+    }
+    return;
+  }
+
+  if (message.type === "answer_accepted") {
+    sounds.correct();
+    showToast("回答通过，进入下一局");
     return;
   }
 
@@ -566,6 +817,14 @@ function handleServerMessage(message) {
       clearSession();
     }
     showToast(message.message, 2800);
+    if (state.room?.status === "answer_submitted" && state.question?.answer) {
+      renderAnswerSubmitted({
+        round: state.question.round,
+        answer: state.question.answer,
+        rejections: state.question.rejections || 0,
+        canReject: state.question.canReject !== false,
+      });
+    }
   }
 }
 
@@ -803,6 +1062,8 @@ function beginRound(message) {
   state.game = { ...message.game };
   state.mode = message.mode;
   state.question = null;
+  state.pendingChoice = null;
+  state.quizPicks = { a: null, b: null };
   state.room.round = message.round;
   syncClock(message);
   updateRoomHeader();
@@ -817,8 +1078,16 @@ function beginRound(message) {
     renderTap(message);
   } else if (state.game.type === "color") {
     renderColor(message);
-  } else {
+  } else if (state.game.type === "precision") {
     renderPrecision(message);
+  } else if (state.game.type === "dice") {
+    renderDice(message);
+  } else if (state.game.type === "rps") {
+    renderRps(message);
+  } else if (state.game.type === "quiz") {
+    renderQuiz(message);
+  } else if (state.game.type === "coin") {
+    renderCoin(message);
   }
 }
 
@@ -852,7 +1121,11 @@ function laneMarkup(slot, key, extraClass = "") {
   `;
 }
 
-function sendGameInput() {
+function sendGameInput(payload = null) {
+  if (payload) {
+    send({ type: "game_input", ...payload });
+    return;
+  }
   const now = performance.now();
   if (now - state.lastInputAt < 22) {
     return;
@@ -1180,6 +1453,488 @@ function updatePrecisionLock(message) {
   if (status) status.textContent = `${name} 已经锁定 ${message.position}`;
 }
 
+function playerName(slot) {
+  return (
+    state.room?.players?.[slot]?.name ||
+    (slot === "a" ? "玩家一" : "玩家二")
+  );
+}
+
+function playerKey(slot) {
+  return slot === "a" ? "A" : "L";
+}
+
+function dieMarkup(slot, game) {
+  const isYou = state.you === slot;
+  const value = game.rolls?.[slot] ?? null;
+  const fresh = game.freshRoll === slot;
+  const pips = value
+    ? DICE_PIPS[value].map((position) => `<i class="pip-${position}"></i>`).join("")
+    : "<b>?</b>";
+  const interactive = isYou && value === null && !game.resolving;
+  return `
+    <div
+      class="die-card ${isYou ? "is-you" : "is-opponent"} ${value ? "is-rolled" : ""} ${fresh ? "is-fresh" : ""}"
+      ${interactive ? 'data-action="game-input" role="button" tabindex="0"' : ""}
+      aria-label="${escapeHTML(playerName(slot))}的色子${value ? ` ${value} 点` : "，尚未摇出"}"
+    >
+      <span class="lane-player">${escapeHTML(playerName(slot))}${isYou ? " · 你" : ""}</span>
+      <div class="die ${value ? "is-face" : "is-empty"}">${pips}</div>
+      <span class="die-caption">${
+        value
+          ? `${value} 点${fresh ? " · 刚刚摇出" : ""}${fresh && game.autoRolled ? " · 超时自动摇出" : ""}`
+          : isYou
+            ? `按 ${playerKey(slot)} 或点这里摇色子`
+            : game.resolving
+              ? "等待重新开摇"
+              : "等待对方摇色子"
+      }</span>
+    </div>
+  `;
+}
+
+function diceStatusText(game) {
+  const otherSlot = state.you === "a" ? "b" : "a";
+  const mine = game.rolls?.[state.you];
+  const other = game.rolls?.[otherSlot];
+  const mineRolled = mine !== null && mine !== undefined;
+  const otherRolled = other !== null && other !== undefined;
+  if (game.resolving) {
+    return {
+      title: `平局！两边都是 ${mine} 点`,
+      sub: "别急，色子会自动重摇一轮",
+    };
+  }
+  if (mineRolled && !otherRolled) {
+    return {
+      title: `你摇出了 ${mine} 点`,
+      sub: "等对方落定，点数大的获胜",
+    };
+  }
+  if (!mineRolled && otherRolled) {
+    return {
+      title: `对方摇出了 ${other} 点`,
+      sub: `轮到你摇色子，按 ${playerKey(state.you)} 或点自己的色子`,
+    };
+  }
+  return {
+    title: "摇出你的点数，大的获胜",
+    sub: game.tieRounds
+      ? `已经重摇 ${game.tieRounds} 次，这次会分出胜负吗`
+      : "平局会自动重摇，直到分出大小",
+  };
+}
+
+function renderDice(message) {
+  const game = message.game;
+  const status = diceStatusText(game);
+  miniGame.innerHTML = `
+    <div class="mode-frame">
+      ${modeHeading(message.mode)}
+      <div class="playfield">
+        <div class="dice-field">
+          <div class="dice-arena">
+            ${dieMarkup("a", game)}
+            <div class="dice-versus">
+              <span>VS</span>
+              <small>点数大者胜</small>
+            </div>
+            ${dieMarkup("b", game)}
+          </div>
+          <div class="field-status" id="diceStatus">
+            ${escapeHTML(status.title)}
+            <span>${escapeHTML(status.sub)}</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+  setMiniGameActions(null, sendGameInput);
+}
+
+function rpsHandView(slot, game) {
+  if (game.resolving && game.picks?.[slot]) {
+    return { ...RPS_META[game.picks[slot]] };
+  }
+  const locked = Boolean(game.locked?.[slot] || game.picks?.[slot]);
+  if (!locked) {
+    return null;
+  }
+  if (slot === state.you && state.pendingChoice) {
+    return { ...RPS_META[state.pendingChoice] };
+  }
+  return { symbol: "？", label: "已锁定" };
+}
+
+function rpsStatusText(game) {
+  const otherSlot = state.you === "a" ? "b" : "a";
+  const mineLocked = Boolean(game.locked?.[state.you] || game.picks?.[state.you]);
+  const otherLocked = Boolean(game.locked?.[otherSlot] || game.picks?.[otherSlot]);
+  if (game.resolving) {
+    const matchup = `${RPS_META[game.picks.a].label} 对 ${RPS_META[game.picks.b].label}`;
+    if (game.tie) {
+      return {
+        title: "平局！你们出了同样的手势",
+        sub: "稍等片刻，马上重新出招",
+      };
+    }
+    if (game.winner === state.you) {
+      return { title: "这一手你赢了！", sub: `${matchup}，漂亮` };
+    }
+    return { title: "这一手被对方拿下", sub: `${matchup}，下一手赢回来` };
+  }
+  if (mineLocked && !otherLocked) {
+    return { title: "你已经出招", sub: "手势已隐藏，等对方也亮出来" };
+  }
+  if (!mineLocked && otherLocked) {
+    return { title: "对方已经出招", sub: "轮到你选一个手势，两人同时揭晓" };
+  }
+  return {
+    title: "选一个手势，同时亮出来",
+    sub: "石头胜剪刀 · 剪刀胜布 · 布胜石头",
+  };
+}
+
+function renderRps(message) {
+  const game = message.game;
+  const mineLocked = Boolean(
+    game.locked?.[state.you] ||
+      game.picks?.[state.you] ||
+      state.pendingChoice,
+  );
+  const revealed = Boolean(game.resolving);
+  const buttons = Object.entries(RPS_META)
+    .map(([value, meta]) => {
+      const selected =
+        !revealed &&
+        (state.pendingChoice === value ||
+          game.picks?.[state.you] === value);
+      const winning =
+        revealed &&
+        game.winner === state.you &&
+        game.picks?.[state.you] === value;
+      const losing =
+        revealed &&
+        game.winner &&
+        game.winner !== state.you &&
+        game.picks?.[state.you] === value;
+      return `
+        <button
+          type="button"
+          class="rps-choice ${selected ? "is-selected" : ""} ${winning ? "is-winning" : ""} ${losing ? "is-losing" : ""}"
+          data-action="rps-pick"
+          data-choice="${value}"
+          ${mineLocked || revealed ? "disabled" : ""}
+        >
+          <span class="rps-symbol" aria-hidden="true">${meta.symbol}</span>
+          <strong>${meta.label}</strong>
+          <small>按键 ${meta.hint}</small>
+        </button>
+      `;
+    })
+    .join("");
+  const hand = (slot) => {
+    const isYou = state.you === slot;
+    const view = rpsHandView(slot, game);
+    const shown = Boolean(game.resolving && game.picks?.[slot]);
+    const winner = shown && game.winner === slot;
+    const tie = shown && game.tie;
+    return `
+      <div class="rps-hand rps-hand-${slot} ${isYou ? "is-you" : "is-opponent"} ${winner ? "is-winner" : ""} ${tie ? "is-tie" : ""}">
+        <span class="lane-player">${escapeHTML(playerName(slot))}${isYou ? " · 你" : ""}</span>
+        <strong class="rps-hand-symbol ${shown ? "is-revealed" : ""}">${view ? view.symbol : "…"}</strong>
+        <small>${view ? escapeHTML(view.label) : "等待选择"}</small>
+      </div>
+    `;
+  };
+  const status = rpsStatusText(game);
+  miniGame.innerHTML = `
+    <div class="mode-frame">
+      ${modeHeading(message.mode)}
+      <div class="playfield">
+        <div class="rps-field">
+          <div class="rps-arena">
+            ${hand("a")}
+            <div class="rps-versus">VS</div>
+            ${hand("b")}
+          </div>
+          <div class="rps-choices" role="group" aria-label="选择你的手势">
+            ${buttons}
+          </div>
+          <div class="field-status" id="rpsStatus">
+            ${escapeHTML(status.title)}
+            <span>${escapeHTML(status.sub)}</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+  setMiniGameActions(null, null);
+}
+
+function coinPickText(slot, game) {
+  if (game.resolving && game.picks?.[slot]) {
+    return COIN_META[game.picks[slot]].label;
+  }
+  if (slot === state.you && state.pendingChoice) {
+    return COIN_META[state.pendingChoice].label;
+  }
+  const locked = Boolean(game.locked?.[slot] || game.picks?.[slot]);
+  return locked ? "已猜好" : "等待选择";
+}
+
+function coinStatusText(game) {
+  const otherSlot = state.you === "a" ? "b" : "a";
+  const mineLocked = Boolean(game.locked?.[state.you] || game.picks?.[state.you]);
+  const otherLocked = Boolean(game.locked?.[otherSlot] || game.picks?.[otherSlot]);
+  if (game.resolving) {
+    const faceLabel = COIN_META[game.face]?.label || "未知";
+    if (game.tie) {
+      return {
+        title: `硬币落在「${faceLabel}」`,
+        sub: "你们想到一块去了，稍等片刻重新抛一次",
+      };
+    }
+    if (game.winner === state.you) {
+      return {
+        title: `猜中了！硬币落在「${faceLabel}」`,
+        sub: "今晚的手气站在你这边",
+      };
+    }
+    return {
+      title: `差一点，硬币落在「${faceLabel}」`,
+      sub: "这一枚归对方，下一局再赢回来",
+    };
+  }
+  if (mineLocked && !otherLocked) {
+    return { title: "你已经猜好了", sub: "选择已锁定，等对方也猜一面" };
+  }
+  if (!mineLocked && otherLocked) {
+    return {
+      title: "对方已经猜好了",
+      sub: "轮到你猜正反，两个人的选择会同时揭晓",
+    };
+  }
+  return {
+    title: "猜一猜，硬币会落在哪一面？",
+    sub: "两人猜得不一样时，猜中的一方获胜；猜成一样就重抛",
+  };
+}
+
+function renderCoin(message) {
+  const game = message.game;
+  const mineLocked = Boolean(
+    game.locked?.[state.you] ||
+      game.picks?.[state.you] ||
+      state.pendingChoice,
+  );
+  const revealed = Boolean(game.resolving && game.face);
+  const face = revealed ? COIN_META[game.face] : null;
+  const buttons = Object.entries(COIN_META)
+    .map(([value, meta]) => {
+      const selected =
+        !revealed &&
+        (state.pendingChoice === value ||
+          game.picks?.[state.you] === value);
+      const matched =
+        revealed &&
+        game.winner === state.you &&
+        game.picks?.[state.you] === value;
+      const lost =
+        revealed &&
+        game.winner &&
+        game.winner !== state.you &&
+        game.picks?.[state.you] === value;
+      return `
+        <button
+          type="button"
+          class="coin-choice ${selected ? "is-selected" : ""} ${matched ? "is-winning" : ""} ${lost ? "is-losing" : ""}"
+          data-action="coin-pick"
+          data-choice="${value}"
+          ${mineLocked || revealed ? "disabled" : ""}
+        >
+          <span class="coin-choice-glyph" aria-hidden="true">${meta.glyph}</span>
+          <strong>${meta.label}</strong>
+          <small>按键 ${value === "heads" ? "1" : "2"}</small>
+        </button>
+      `;
+    })
+    .join("");
+  const status = coinStatusText(game);
+  miniGame.innerHTML = `
+    <div class="mode-frame">
+      ${modeHeading(message.mode)}
+      <div class="playfield">
+        <div class="coin-field">
+          <div class="coin-battle">
+            <div class="coin-player coin-player-a ${revealed && game.winner === "a" ? "is-winner" : ""}">
+              <span class="lane-player">${escapeHTML(playerName("a"))}${state.you === "a" ? " · 你" : ""}</span>
+              <b>${coinPickText("a", game)}</b>
+            </div>
+            <div class="coin-stage">
+              <div class="coin ${revealed ? "is-revealed" : ""} ${game.face || ""}">${face ? face.glyph : "?"}</div>
+              <span class="coin-caption">${revealed ? `硬币落在 ${face.label}` : "两人猜完后抛出"}</span>
+            </div>
+            <div class="coin-player coin-player-b ${revealed && game.winner === "b" ? "is-winner" : ""}">
+              <span class="lane-player">${escapeHTML(playerName("b"))}${state.you === "b" ? " · 你" : ""}</span>
+              <b>${coinPickText("b", game)}</b>
+            </div>
+          </div>
+          <div class="coin-choices" role="group" aria-label="猜硬币正反面">
+            ${buttons}
+          </div>
+          <div class="field-status" id="coinStatus">
+            ${escapeHTML(status.title)}
+            <span>${escapeHTML(status.sub)}</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+  setMiniGameActions(null, null);
+}
+
+function quizPlayerState(slot, game) {
+  const revealed = Boolean(game.resolving);
+  const isYou = state.you === slot;
+  const locked = Boolean(
+    game.locked?.[slot] || (isYou && state.pendingChoice !== null),
+  );
+  if (revealed && game.winner === slot) {
+    return { text: "答对了", tone: "is-correct" };
+  }
+  if (!revealed) {
+    return locked
+      ? { text: "已作答", tone: "is-locked" }
+      : { text: "思考中", tone: "" };
+  }
+  if (locked) {
+    return { text: "答错了", tone: "is-wrong" };
+  }
+  return { text: game.timeout ? "没来得及" : "没作答", tone: "is-wrong" };
+}
+
+function quizStatusText(game) {
+  if (!game.prompt) {
+    return { title: "正在出题…", sub: "第一道题马上出现" };
+  }
+  const answerText = game.options?.[game.correctIndex];
+  if (game.resolving) {
+    const answerLine =
+      answerText !== undefined ? `正确答案是 ${answerText}` : "答案已经揭晓";
+    if (game.winner === state.you) {
+      return { title: "答对了！", sub: `${answerLine}，这一局归你` };
+    }
+    if (game.winner) {
+      return { title: "对方抢先答对了", sub: answerLine };
+    }
+    if (game.timeout) {
+      return { title: "时间到，没人答对", sub: `${answerLine}，马上换下一题` };
+    }
+    return { title: "两个人都选错了", sub: `${answerLine}，下一题再抢` };
+  }
+  const otherSlot = state.you === "a" ? "b" : "a";
+  if (game.locked?.[state.you] || state.pendingChoice !== null) {
+    return {
+      title: "这道题你已经作答",
+      sub: "答错的话这道题就不能再按了，等结果揭晓",
+    };
+  }
+  if (game.locked?.[otherSlot]) {
+    return {
+      title: "对方选错了，这道题交给你",
+      sub: "慢慢算，答对就能直接赢下这一局",
+    };
+  }
+  return {
+    title: `第 ${game.index} / ${game.maxQuestions} 题`,
+    sub: "按 1–4 或点击选项抢答，选错会失去这道题的作答机会",
+  };
+}
+
+function renderQuiz(message) {
+  const game = message.game;
+  const revealed = Boolean(
+    game.resolving &&
+      game.correctIndex !== null &&
+      game.correctIndex !== undefined,
+  );
+  const mineLocked = Boolean(
+    game.locked?.[state.you] || state.pendingChoice !== null,
+  );
+  const chosen =
+    state.quizPicks?.[state.you] ??
+    state.pendingChoice ??
+    null;
+  const options = (game.options || [])
+    .map((value, index) => {
+      const correct = revealed && index === game.correctIndex;
+      const wrong =
+        !correct &&
+        ((game.locked?.[state.you] && state.quizPicks?.[state.you] === index) ||
+          (revealed && chosen === index));
+      const selected = !correct && !wrong && chosen === index;
+      return `
+        <button
+          type="button"
+          class="quiz-option ${correct ? "is-correct" : ""} ${wrong ? "is-wrong" : ""} ${selected ? "is-selected" : ""}"
+          data-action="quiz-pick"
+          data-choice="${index}"
+          ${!game.prompt || mineLocked || revealed ? "disabled" : ""}
+        >
+          <kbd>${index + 1}</kbd>
+          <strong>${escapeHTML(String(value))}</strong>
+        </button>
+      `;
+    })
+    .join("");
+  const placeholderOptions = [0, 1, 2, 3]
+    .map(
+      (index) =>
+        `<div class="quiz-option is-placeholder"><kbd>${index + 1}</kbd><strong>·</strong></div>`,
+    )
+    .join("");
+  const playerChip = (slot) => {
+    const isYou = state.you === slot;
+    const view = quizPlayerState(slot, game);
+    return `
+      <div class="quiz-player ${isYou ? "is-you" : ""} ${view.tone}">
+        <span class="lane-player">${escapeHTML(playerName(slot))}${isYou ? " · 你" : ""}</span>
+        <b>${view.text}</b>
+      </div>
+    `;
+  };
+  const status = quizStatusText(game);
+  miniGame.innerHTML = `
+    <div class="mode-frame">
+      ${modeHeading(message.mode)}
+      <div class="playfield">
+        <div class="quiz-field">
+          <div class="quiz-card">
+            <div class="quiz-meta">
+              <span>第 ${Math.max(1, game.index || 1)} / ${game.maxQuestions || 3} 题</span>
+              <span>QUICK MATH · 4 选 1</span>
+            </div>
+            <div class="quiz-prompt">${game.prompt ? `${escapeHTML(game.prompt)} <em>= ?</em>` : "准备出题…"}</div>
+            <div class="quiz-options" role="group" aria-label="答案选项">
+              ${options || placeholderOptions}
+            </div>
+          </div>
+          <div class="quiz-players">
+            ${playerChip("a")}
+            ${playerChip("b")}
+          </div>
+          <div class="field-status" id="quizStatus">
+            ${escapeHTML(status.title)}
+            <span>${escapeHTML(status.sub)}</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+  setMiniGameActions(null, null);
+}
+
 function showGameEnd(message) {
   if (!state.room) return;
   stopAnimation();
@@ -1211,14 +1966,21 @@ function showGameEnd(message) {
 }
 
 function questionVerdictText() {
-  const winner = state.question.winner;
-  const loser = state.question.loser;
+  const question = state.question;
+  const winner = question.winner;
+  const loser = question.loser;
+  const rejected = (question.rejections || 0) >= 1;
+  const loserName = state.room.players[loser]?.name || "对方";
   return {
     winnerText: `${state.room.players[winner]?.name || "赢家"} 赢下这一局。`,
     loserText:
       state.you === loser
-        ? "这张真心话交给你。回答后点击“已惩罚”，再继续下一局。"
-        : `这张真心话交给 ${state.room.players[loser]?.name || "对方"}。你可以等待并追问。`,
+        ? rejected
+          ? "对方还不满意，请再认真回答一次。这是最后一次机会，提交后对方只能接受。"
+          : "这张真心话交给你。回答后由对方评价，最多可能会被退回一次。"
+        : rejected
+          ? `你已经把 ${loserName} 的回答退回了一次，现在等对方重新作答。`
+          : `这张真心话交给 ${loserName}。等对方作答后，由你来决定满不满意。`,
   };
 }
 
@@ -1226,6 +1988,7 @@ function renderQuestion() {
   const question = state.question;
   if (!question) return;
   const isLoser = state.you === question.loser;
+  const rejected = (question.rejections || 0) >= 1;
   const verdict = questionVerdictText();
 
   miniGame.innerHTML = `
@@ -1241,36 +2004,54 @@ function renderQuestion() {
           <h2>${escapeHTML(verdict.winnerText)}</h2>
           <p>${escapeHTML(verdict.loserText)}</p>
         </div>
-        <div class="verdict-bottom"><i></i><span>语音还开着，答案也可以直接说出来</span></div>
+        <div class="verdict-bottom"><i></i><span>回答先交给获胜方评价 · 每题最多退回一次</span></div>
       </aside>
 
       <section class="question-card" aria-labelledby="truthQuestion">
         <div class="question-top">
-          <span class="question-label">RANDOM TRUTH · 真心话</span>
+          <span class="question-label">${rejected ? "RANDOM TRUTH · 重新回答" : "RANDOM TRUTH · 真心话"}</span>
           <span class="question-tag">${escapeHTML(question.tag)}</span>
         </div>
         <h3 id="truthQuestion">${escapeHTML(question.text)}</h3>
         ${
           isLoser
             ? `
+              ${
+                rejected
+                  ? `
+                    <div class="reanswer-banner" role="status">
+                      <strong>对方还不满意</strong>
+                      <span>再认真想一想，重新写一个回答吧。这是最后一次机会，提交后对方只能接受。</span>
+                    </div>
+                  `
+                  : ""
+              }
               <div class="answer-wrap" id="answerWrap">
-                <label for="truthAnswer">写下你的回答</label>
-                <textarea id="truthAnswer" maxlength="180" placeholder="写下回答，或对着语音把答案说出来……"></textarea>
+                <label for="truthAnswer">${rejected ? "重新写下你的回答" : "写下你的回答"}</label>
+                <textarea id="truthAnswer" maxlength="180" placeholder="${rejected ? "换一个更走心的回答，这一次会直接进入对方评价……" : "写下回答，或对着语音把答案说出来……"}"></textarea>
                 <span class="char-count" id="charCount">0 / 180</span>
               </div>
               <div class="question-actions">
                 <button class="punish-button" id="submitAnswerButton" type="button">
-                  <span>提交回答</span>
+                  <span>${rejected ? "重新提交回答" : "提交回答"}</span>
                   <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h13M13 6l6 6-6 6"/></svg>
                 </button>
-                <p class="privacy-note">回答会同步展示给对方；Ctrl / ⌘ + Enter 可快速提交。</p>
+                <p class="privacy-note">${rejected ? "这是第二次作答，提交后对方只能选择满意。" : "回答会先交给对方评价，最多退回一次；Ctrl / ⌘ + Enter 可快速提交。"}</p>
               </div>
             `
             : `
               <div class="remote-answer-wait">
                 <span class="waiting-pulse"></span>
-                <p>正在等 ${escapeHTML(state.room.players[question.loser]?.name || "对方")} 回答</p>
-                <small>语音里可以追问一次，但别抢答。</small>
+                <p>${
+                  rejected
+                    ? "你选择了不满意，正在等对方重新回答"
+                    : `正在等 ${escapeHTML(state.room.players[question.loser]?.name || "对方")} 回答`
+                }</p>
+                <small>${
+                  rejected
+                    ? "这是第二次回答，这次需要接受，不能再退回。"
+                    : "作答后由你评价：满意进入下一局，不满意可以退回一次。"
+                }</small>
               </div>
             `
         }
@@ -1316,13 +2097,17 @@ function renderAnswerSubmitted(message) {
   if (!state.question) {
     return;
   }
+  const question = state.question;
+  const rejections = message.rejections ?? question.rejections ?? 0;
+  const canReject =
+    message.canReject ?? (rejections < 1 && question.canReject !== false);
   const isLoser = state.you === state.question.loser;
   const isWinner = state.you === state.question.winner;
   const verdict = questionVerdictText();
   miniGame.innerHTML = `
     <div class="question-layout answer-shared-layout">
       <aside class="verdict-panel">
-        <span class="verdict-kicker">ROUND ${String(message.round).padStart(2, "0")} · TRUTH SHARED</span>
+        <span class="verdict-kicker">ROUND ${String(message.round || question.round).padStart(2, "0")} · TRUTH SHARED</span>
         <div class="verdict-heart" aria-hidden="true">
           <svg viewBox="0 0 64 58">
             <path d="M32 53C24.2 45.9 8 33.8 8 19.5 8 10.8 14.2 5 22.1 5c4.2 0 8 2.1 9.9 5.6C33.9 7.1 37.7 5 41.9 5 49.8 5 56 10.8 56 19.5 56 33.8 39.8 45.9 32 53Z"/>
@@ -1330,32 +2115,72 @@ function renderAnswerSubmitted(message) {
         </div>
         <div>
           <h2>${escapeHTML(verdict.winnerText)}</h2>
-          <p>回答不是交卷，是让对方多认识你一点。</p>
+          <p>${
+            isWinner
+              ? "看过对方的回答，再决定满不满意：满意就进入下一局，不满意可以退回一次。"
+              : "回答不是交卷，是让对方多认识你一点。接下来交给对方评价。"
+          }</p>
         </div>
-        <div class="verdict-bottom"><i></i><span>这一局的真心话已经同步给两个人</span></div>
+        <div class="verdict-bottom"><i></i><span>每一题的真心话最多只会被退回一次</span></div>
       </aside>
 
       <section class="question-card shared-answer-card">
         <div class="question-top">
-          <span class="question-label">TRUTH · 已回答</span>
+          <span class="question-label">TRUTH · ${isWinner ? "等待你的评价" : "等待对方评价"}</span>
           <span class="question-tag">${escapeHTML(state.question.tag)}</span>
         </div>
         <h3>${escapeHTML(state.question.text)}</h3>
+        ${
+          rejections >= 1
+            ? `<div class="reanswer-banner is-compact" role="status">
+                <strong>这是对方的第二次回答</strong>
+                <span>之前已经退回一次，这次需要接受，不能再退回。</span>
+              </div>`
+            : ""
+        }
         <blockquote>
           <span>“</span>
           ${escapeHTML(message.answer)}
         </blockquote>
         <div class="shared-actions">
           ${
-            isLoser
+            isWinner
               ? `
-                <button class="punish-button" id="nextRoundButton" type="button">
-                  <span>已惩罚 · 下一局</span>
-                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h13M13 6l6 6-6 6"/></svg>
-                </button>
+                <div class="review-actions">
+                  <button class="punish-button review-accept-button" id="acceptAnswerButton" type="button">
+                    <span>满意 · 进入下一局</span>
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h13M13 6l6 6-6 6"/></svg>
+                  </button>
+                  ${
+                    canReject
+                      ? `
+                        <button class="review-reject-button" id="rejectAnswerButton" type="button">
+                          <span>不满意 · 重新回答</span>
+                          <small>每题只能用一次</small>
+                        </button>
+                      `
+                      : ""
+                  }
+                </div>
+                <p class="review-hint">
+                  ${
+                    canReject
+                      ? "满意就进入下一局；不满意可以退回一次，让对方重新作答。"
+                      : "你已经用过一次“不满意”，这一次需要接受对方的回答。"
+                  }
+                </p>
               `
-              : isWinner
-                ? `<div class="wait-next"><span class="waiting-pulse"></span>等待对方点击“已惩罚”</div>`
+              : isLoser
+                ? `
+                  <div class="wait-next">
+                    <span class="waiting-pulse"></span>
+                    等待对方评价：满意就进入下一局${
+                      canReject
+                        ? "，也可能会请你重新回答一次"
+                        : "；已经退回过一次，这次一定能进入下一局"
+                    }
+                  </div>
+                `
                 : ""
           }
           <p class="privacy-note">
@@ -1367,11 +2192,21 @@ function renderAnswerSubmitted(message) {
     </div>
   `;
   setMiniGameActions(null, null);
-  const nextButton = miniGame.querySelector("#nextRoundButton");
-  nextButton?.addEventListener("click", () => {
-    nextButton.disabled = true;
-    nextButton.querySelector("span").textContent = "正在抽取下一局";
-    send({ type: "next_round" });
+  const acceptButton = miniGame.querySelector("#acceptAnswerButton");
+  const rejectButton = miniGame.querySelector("#rejectAnswerButton");
+  const lockReviewButtons = () => {
+    if (acceptButton) acceptButton.disabled = true;
+    if (rejectButton) rejectButton.disabled = true;
+  };
+  acceptButton?.addEventListener("click", () => {
+    lockReviewButtons();
+    acceptButton.querySelector("span").textContent = "正在进入下一局";
+    send({ type: "review_answer", decision: "accept" });
+  });
+  rejectButton?.addEventListener("click", () => {
+    lockReviewButtons();
+    rejectButton.querySelector("span").textContent = "已退回，等待重答";
+    send({ type: "review_answer", decision: "reject" });
   });
 }
 
@@ -1681,7 +2516,70 @@ function readNickname() {
   return cleanName(raw);
 }
 
-function handleAction(action) {
+function pickRps(choice) {
+  if (
+    state.room?.status !== "playing" ||
+    state.game?.type !== "rps" ||
+    !Object.hasOwn(RPS_META, choice) ||
+    state.game.resolving ||
+    state.game.locked?.[state.you] ||
+    state.pendingChoice
+  ) {
+    return;
+  }
+  state.pendingChoice = choice;
+  state.game.locked = { ...(state.game.locked || {}), [state.you]: true };
+  renderRps({ mode: state.mode, game: state.game });
+  sounds.lock();
+  vibrate(8);
+  sendGameInput({ choice });
+}
+
+function pickCoin(choice) {
+  if (
+    state.room?.status !== "playing" ||
+    state.game?.type !== "coin" ||
+    !Object.hasOwn(COIN_META, choice) ||
+    state.game.resolving ||
+    state.game.locked?.[state.you] ||
+    state.pendingChoice
+  ) {
+    return;
+  }
+  state.pendingChoice = choice;
+  state.game.locked = { ...(state.game.locked || {}), [state.you]: true };
+  renderCoin({ mode: state.mode, game: state.game });
+  sounds.lock();
+  vibrate(8);
+  sendGameInput({ choice });
+}
+
+function pickQuiz(rawChoice) {
+  if (state.room?.status !== "playing" || state.game?.type !== "quiz") {
+    return;
+  }
+  const choice = Number(rawChoice);
+  if (
+    !Number.isInteger(choice) ||
+    choice < 0 ||
+    choice >= (state.game.options?.length || 0) ||
+    !state.game.prompt ||
+    state.game.resolving ||
+    state.game.resolved ||
+    state.game.locked?.[state.you] ||
+    state.pendingChoice !== null
+  ) {
+    return;
+  }
+  state.pendingChoice = choice;
+  state.game.locked = { ...(state.game.locked || {}), [state.you]: true };
+  renderQuiz({ mode: state.mode, game: state.game });
+  sounds.lock();
+  vibrate(8);
+  sendGameInput({ choice });
+}
+
+function handleAction(action, dataset = {}) {
   if (action === "game-input") {
     if (state.room?.status === "playing" && state.inputHandler) {
       state.inputHandler();
@@ -1714,6 +2612,12 @@ function handleAction(action) {
     }
     state.editingName = false;
     send({ type: "set_name", name });
+  } else if (action === "rps-pick") {
+    pickRps(dataset.choice);
+  } else if (action === "coin-pick") {
+    pickCoin(dataset.choice);
+  } else if (action === "quiz-pick") {
+    pickQuiz(dataset.choice);
   } else if (state.actionHandler) {
     state.actionHandler(action);
   }
@@ -1722,7 +2626,7 @@ function handleAction(action) {
 miniGame.addEventListener("click", (event) => {
   const target = event.target.closest("[data-action]");
   if (!target || target.disabled) return;
-  handleAction(target.dataset.action);
+  handleAction(target.dataset.action, target.dataset);
 });
 
 miniGame.addEventListener("pointerdown", (event) => {
@@ -1752,7 +2656,7 @@ miniGame.addEventListener("keydown", (event) => {
   const target = event.target.closest("[data-action]");
   if (!target) return;
   event.preventDefault();
-  handleAction(target.dataset.action);
+  handleAction(target.dataset.action, target.dataset);
 });
 
 document.addEventListener("keydown", (event) => {
@@ -1761,6 +2665,29 @@ document.addEventListener("keydown", (event) => {
     event.target instanceof HTMLInputElement ||
     event.target instanceof HTMLTextAreaElement
   ) {
+    return;
+  }
+  if (state.game?.type === "rps") {
+    const rpsKey = { 1: "rock", 2: "scissors", 3: "paper" }[event.key];
+    if (rpsKey) {
+      event.preventDefault();
+      pickRps(rpsKey);
+    }
+    return;
+  }
+  if (state.game?.type === "coin") {
+    const coinKey = { 1: "heads", 2: "tails" }[event.key];
+    if (coinKey) {
+      event.preventDefault();
+      pickCoin(coinKey);
+    }
+    return;
+  }
+  if (state.game?.type === "quiz") {
+    if (["1", "2", "3", "4"].includes(event.key)) {
+      event.preventDefault();
+      pickQuiz(Number(event.key) - 1);
+    }
     return;
   }
   const expectedKey = state.you === "a" ? "a" : "l";
@@ -1813,6 +2740,8 @@ quitButton.addEventListener("click", () => {
   state.you = null;
   state.game = null;
   state.question = null;
+  state.pendingChoice = null;
+  state.quizPicks = { a: null, b: null };
   state.voicePresence = { a: false, b: false };
   state.editingName = false;
   stopAnimation();
