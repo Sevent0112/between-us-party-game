@@ -121,37 +121,17 @@ async function run() {
 
   if (round.mode.type === "tictactoe") {
     let boardState = round.game;
-    let done = false;
-    for (let subRound = 0; subRound < 3 && !done; subRound += 1) {
-      for (let ply = 0; ply < 9 && boardState.turn; ply += 1) {
-        const cell = boardState.board.findIndex((value) => value === null);
-        const actor = boardState.turn === "a" ? host : guest;
-        actor.send({ type: "game_input", choice: cell });
-        boardState = await host.waitFor(
-          (message) =>
-            message.type === "tic_state" && message.lastMove === cell,
-          5000,
-        );
-        if (boardState.resolving) {
-          break;
-        }
-      }
-      if (boardState.winner) {
-        done = true;
-      } else if (boardState.draw) {
-        if (boardState.draws >= 2) {
-          done = true;
-        } else {
-          const reset = await host.waitFor(
-            (message) => message.type === "tic_reset",
-            6000,
-          );
-          boardState = {
-            board: reset.board,
-            turn: reset.turn,
-            draws: reset.draws,
-          };
-        }
+    for (let ply = 0; ply < 40 && boardState.turn; ply += 1) {
+      const cell = boardState.board.findIndex((value) => value === null);
+      const actor = boardState.turn === "a" ? host : guest;
+      actor.send({ type: "game_input", choice: cell });
+      boardState = await host.waitFor(
+        (message) =>
+          message.type === "tic_state" && message.lastMove === cell,
+        5000,
+      );
+      if (boardState.resolving) {
+        break;
       }
     }
   }

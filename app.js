@@ -50,6 +50,8 @@ const DEFAULT_ICE_SERVERS = [
   {
     urls: [
       "stun:stun.cloudflare.com:3478",
+      "stun:stun.qq.com:3478",
+      "stun:stun.chat.bilibili.com:3478",
       "stun:stun.l.google.com:19302",
       "stun:stun1.l.google.com:19302",
     ],
@@ -278,6 +280,26 @@ const sounds = {
       gain: 0.025,
     });
   },
+  moleMiss() {
+    tone(150, {
+      duration: 0.09,
+      type: "sawtooth",
+      gain: 0.035,
+      slideTo: 80,
+    });
+  },
+  click() {
+    tone(620, {
+      duration: 0.045,
+      type: "triangle",
+      gain: 0.045,
+      slideTo: 520,
+    });
+  },
+  silentLock() {
+    tone(520, { duration: 0.08, type: "triangle", gain: 0.06 });
+    tone(780, { start: 0.06, duration: 0.12, gain: 0.04 });
+  },
   diceRoll() {
     [260, 320, 290].forEach((frequency, index) => {
       tone(frequency, {
@@ -453,6 +475,10 @@ function connect() {
         }),
       );
     }
+    if (state.voice.localStream) {
+      resetVoicePeer();
+      socket.send(JSON.stringify({ type: "voice_ready" }));
+    }
   });
 
   socket.addEventListener("message", (event) => {
@@ -622,6 +648,31 @@ function handleServerMessage(message) {
         vibrate(6);
       }
       updateTapCounts();
+    }
+    return;
+  }
+
+  if (message.type === "silent_picked") {
+    if (state.game?.type === "silent") {
+      state.game.picked = message.picked;
+      renderSilent({ mode: state.mode, game: state.game });
+      if (message.player !== state.you) sounds.countdown();
+    }
+    return;
+  }
+
+  if (message.type === "silent_result") {
+    if (state.game?.type === "silent") {
+      state.game.picked = { a: true, b: true };
+      state.game.result = message;
+      renderSilent({ mode: state.mode, game: state.game });
+      const format = (ms) => `${(ms / 1000).toFixed(1).replace(/\.0$/, "")} 秒`;
+      showToast(
+        `你 ${format(message.picks[state.you])} · 对方 ${format(
+          message.picks[opponentOf(state.you)],
+        )}`,
+        2400,
+      );
     }
     return;
   }
@@ -877,6 +928,7 @@ function handleServerMessage(message) {
   if (message.type === "memory_progress") {
     if (state.game?.type === "memory") {
       state.game.progress = message.progress;
+      if (message.clicks) state.game.clicks = message.clicks;
       renderMemory({ mode: state.mode, game: state.game });
       if (message.player === state.you) {
         sounds.lock();
@@ -891,6 +943,7 @@ function handleServerMessage(message) {
   if (message.type === "memory_wrong") {
     if (state.game?.type === "memory") {
       state.game.progress = message.progress;
+      if (message.clicks) state.game.clicks = message.clicks;
       state.game.lockUntil = {
         ...(state.game.lockUntil || { a: 0, b: 0 }),
         [message.player]: message.resumeAt,
@@ -1007,7 +1060,10 @@ function handleServerMessage(message) {
       state.blackjack.opponentBust = message.bust[other];
       state.blackjack.canAct = false;
       renderBlackjack();
-      if (message.winner === state.you) {
+      if (message.draw) {
+        sounds.countdown();
+        showToast("双方都爆牌，平局，重新发牌", 2200);
+      } else if (message.winner === state.you) {
         sounds.correct();
         vibrate(24);
       } else {
@@ -1035,6 +1091,7 @@ function handleServerMessage(message) {
         hole: message.hole,
         until: message.until,
       };
+      state.game.miss = null;
       renderMole({ mode: state.mode, game: state.game });
       sounds.moleUp(message.hole);
     }
@@ -1052,8 +1109,10 @@ function handleServerMessage(message) {
   if (message.type === "mole_hit") {
     if (state.game?.type === "mole") {
       state.game.hits = message.hits;
+      state.game.miss = null;
       if (message.player === state.you) {
         state.game.hitMoleId = message.id;
+        state.game.miss = null;
       }
       renderMole({ mode: state.mode, game: state.game });
       if (message.player === state.you) {
@@ -1064,18 +1123,32 @@ function handleServerMessage(message) {
     return;
   }
 
+  if (message.type === "mole_miss") {
+    if (state.game?.type === "mole") {
+      state.game.miss = { hole: message.hole, at: Date.now() };
+      renderMole({ mode: state.mode, game: state.game });
+      sounds.moleMiss();
+      vibrate(20);
+      window.setTimeout(() => {
+        if (state.game?.type === "mole" && state.game.miss?.at === message.at) {
+          state.game.miss = null;
+          renderMole({ mode: state.mode, game: state.game });
+        }
+      }, 320);
+    }
+    return;
+  }
+
   if (message.type === "tic_state") {
     if (state.game?.type === "tictactoe") {
       state.game.board = message.board;
       state.game.turn = message.turn;
       state.game.firstPlayer = message.firstPlayer;
-      state.game.subRound = message.subRound;
-      state.game.draws = message.draws;
       state.game.resolving = message.resolving;
       state.game.winner = message.winner;
       state.game.winningLine = message.winningLine;
-      state.game.draw = Boolean(message.draw);
       state.game.lastMove = message.lastMove;
+      if (message.order) state.game.order = message.order;
       renderTictactoe({ mode: state.mode, game: state.game });
       if (message.auto && message.lastPlayer) {
         showToast(
@@ -1093,29 +1166,7 @@ function handleServerMessage(message) {
           sounds.lose();
           vibrate(16);
         }
-      } else if (message.draw) {
-        sounds.wrong();
       }
-    }
-    return;
-  }
-
-  if (message.type === "tic_reset") {
-    if (state.game?.type === "tictactoe") {
-      state.game.board = message.board;
-      state.game.turn = message.turn;
-      state.game.firstPlayer = message.firstPlayer;
-      state.game.marks = message.marks;
-      state.game.subRound = message.subRound;
-      state.game.draws = message.draws;
-      state.game.resolving = false;
-      state.game.winner = null;
-      state.game.winningLine = null;
-      state.game.draw = false;
-      state.pendingChoice = null;
-      renderTictactoe({ mode: state.mode, game: state.game });
-      sounds.countdown();
-      showToast(`平局！第 ${message.subRound} 盘交换先手`);
     }
     return;
   }
@@ -1313,6 +1364,9 @@ function handleServerMessage(message) {
     joinButton.textContent = "加入";
     if (/房间已经关闭|重新创建/.test(message.message)) {
       clearSession();
+      if (state.voice.localStream) {
+        stopVoice(false);
+      }
     }
     showToast(message.message, 2800);
     if (state.questionPick && !state.question) {
@@ -1675,6 +1729,21 @@ function readyDemoFrames(type) {
         {
           html: '<div class="demo-precision"><div class="demo-track"><span class="demo-track-zone"></span><span class="demo-marker pos-72"></span></div><span class="demo-badge">偏了一点</span></div>',
           caption: "离中心更近的人获胜；距离相同则先锁定者胜",
+        },
+      ];
+    case "silent":
+      return [
+        {
+          html: '<div class="demo-signal is-live">开始</div>',
+          caption: "「开始」亮起后，十秒计时悄悄开始，画面不会显示倒计时",
+        },
+        {
+          html: `<div class="demo-row">${demoKey("A")}<span class="demo-arrow">⏱</span>${demoKey("L", true)}</div>`,
+          caption: "凭感觉在正好过去 10 秒时按下自己的按键",
+        },
+        {
+          html: '<span class="demo-badge is-good">9.4 秒 · 离十秒更近</span>',
+          caption: "双方都按下后揭晓用时，离 10 秒更近的人获胜",
         },
       ];
     case "dice":
@@ -2051,6 +2120,8 @@ function beginRound(message) {
     renderTap(message);
   } else if (state.game.type === "precision") {
     renderPrecision(message);
+  } else if (state.game.type === "silent") {
+    renderSilent(message);
   } else if (state.game.type === "dice") {
     renderDice(message);
   } else if (state.game.type === "rps") {
@@ -2234,6 +2305,109 @@ function updateTapCounts() {
       lane?.classList.add("is-tapped");
     }
   }
+}
+
+function renderSilent(message) {
+  stopAnimation();
+  const game = message.game;
+  const started = serverNow() >= game.startAt;
+  const picked = Boolean(game.picked?.[state.you]);
+  miniGame.innerHTML = `
+    <div class="mode-frame">
+      ${modeHeading(message.mode)}
+      <div class="playfield">
+        <div class="silent-field">
+          <div class="silent-center">
+            <div class="silent-badge ${started ? "is-live" : ""}" id="silentBadge">
+              ${started ? (picked ? "已按下" : "开始") : "准备"}
+            </div>
+            <small id="silentHint">${started ? "凭感觉，在正好 10 秒时按下按钮" : "「开始」亮起后计时才会悄悄开始"}</small>
+          </div>
+          <div class="silent-players">
+            ${["a", "b"]
+              .map((slot) => {
+                const isYou = state.you === slot;
+                const hasPicked = Boolean(game.picked?.[slot]);
+                return `
+                  <div
+                    class="player-lane silent-player ${isYou ? "is-you" : "is-opponent"} ${hasPicked ? "is-locked" : ""} ${started && !hasPicked && isYou ? "is-actionable" : ""}"
+                    ${isYou ? 'data-action="game-input" role="button" tabindex="0"' : ""}
+                  >
+                    <span class="lane-player">${escapeHTML(playerName(slot))}${isYou ? " · 你" : ""}</span>
+                    <strong class="silent-state" data-silent-state="${slot}">${hasPicked ? "已按下" : "待按"}</strong>
+                    <small>${isYou ? "按 A 或 L 键，或点击这里" : "对方操作区"}</small>
+                  </div>
+                `;
+              })
+              .join("")}
+          </div>
+          ${
+            game.result
+              ? `<div class="silent-result">
+                  <span class="${game.result.winner === state.you ? "is-win" : ""}">你：${(game.result.picks[state.you] / 1000).toFixed(1)} 秒</span>
+                  <span class="${game.result.winner !== state.you ? "is-win" : ""}">对方：${(game.result.picks[opponentOf(state.you)] / 1000).toFixed(1)} 秒</span>
+                </div>`
+              : ""
+          }
+          <div class="field-status" id="silentStatus">
+            ${game.result ? "揭晓用时" : started ? "计时已开始，你猜现在过了几秒？" : "等「开始」亮起"}
+            <span>${
+              game.result
+                ? "离 10.0 秒更近的人获胜"
+                : started
+                  ? "画面不会显示任何倒计时，相信你的感觉"
+                  : "开始后凭感觉在正好 10 秒时按下"
+            }</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+  if (started) {
+    setMiniGameActions(null, () => pickSilent());
+  } else {
+    setMiniGameActions(null, null);
+    scheduleSilentStart();
+  }
+}
+
+function scheduleSilentStart() {
+  stopAnimation();
+  if (state.game?.type !== "silent") return;
+  const remaining = state.game.startAt - serverNow();
+  if (remaining <= 0) {
+    state.game.started = true;
+    renderSilent({ mode: state.mode, game: state.game });
+    sounds.go();
+    vibrate(20);
+    return;
+  }
+  window.setTimeout(() => {
+    if (state.game?.type !== "silent" || state.game.started) return;
+    state.game.started = true;
+    renderSilent({ mode: state.mode, game: state.game });
+    sounds.go();
+    vibrate(20);
+  }, remaining);
+}
+
+function pickSilent() {
+  if (
+    state.room?.status !== "playing" ||
+    state.game?.type !== "silent" ||
+    state.game.resolving ||
+    state.game.picked?.[state.you]
+  ) {
+    return;
+  }
+  if (serverNow() < state.game.startAt) {
+    return;
+  }
+  state.game.picked = { ...(state.game.picked || {}), [state.you]: true };
+  renderSilent({ mode: state.mode, game: state.game });
+  sounds.silentLock();
+  vibrate(18);
+  sendGameInput({});
 }
 
 function renderPrecision(message) {
@@ -2954,12 +3128,26 @@ function renderMemory(message) {
     `;
   };
   const status = memoryStatusText(game);
+  const clicks = game.clicks?.[state.you] || [];
+  const sequenceChips = Array.from(
+    { length: game.length || 0 },
+    (_, index) => {
+      const light = MEMORY_LIGHTS[clicks[index]];
+      return light
+        ? `<span class="memory-click is-filled tone-${light.tone}">${light.glyph}</span>`
+        : `<span class="memory-click ${index === clicks.length && inputOpen ? "is-next" : ""}">·</span>`;
+    },
+  ).join("");
   miniGame.innerHTML = `
     <div class="mode-frame">
       ${modeHeading(message.mode)}
       <div class="playfield">
         <div class="memory-field">
           <div class="memory-lights">${lights}</div>
+          <div class="memory-clicks" id="memoryClicks" aria-label="你的点击顺序">
+            <span class="memory-clicks-label">你的点击顺序</span>
+            <div class="memory-click-row">${sequenceChips}</div>
+          </div>
           <div class="memory-players">
             ${playerChip("a")}
             ${playerChip("b")}
@@ -3127,6 +3315,9 @@ function blackjackStatusText(view) {
       : { title: "你选择了停牌", sub: "等对方完成手牌后一起摊牌" };
   }
   if (view.result) {
+    if (view.result.draw) {
+      return { title: "双方都爆牌了", sub: view.result.detail };
+    }
     if (view.result.winner === state.you) {
       return { title: "这一局你赢了！", sub: view.result.detail };
     }
@@ -3287,12 +3478,15 @@ function renderMole(message) {
   const game = message.game;
   const active = game.active;
   const hit = Boolean(active && game.hitMoleId === active.id);
+  const miss = game.miss && game.live ? game.miss : null;
   const holes = Array.from({ length: 9 }, (_, index) => {
     const hasMole = Boolean(game.live && active && active.hole === index);
+    const isMiss = Boolean(miss && miss.hole === index);
+    const isHit = hasMole && hit;
     return `
       <button
         type="button"
-        class="mole-hole ${hasMole ? "has-mole" : ""} ${hasMole && hit ? "is-hit" : ""}"
+        class="mole-hole ${hasMole ? "has-mole" : ""} ${isHit ? "is-hit" : ""} ${isMiss ? "is-miss" : ""}"
         data-action="mole-pick"
         data-choice="${index}"
         ${game.live ? "" : "disabled"}
@@ -3300,6 +3494,8 @@ function renderMole(message) {
       >
         <span class="mole-rim" aria-hidden="true"></span>
         ${hasMole ? '<span class="mole-face" aria-hidden="true">🐹</span>' : ""}
+        ${isHit ? '<span class="mole-pop" aria-hidden="true">+1</span>' : ""}
+        ${isMiss ? '<span class="mole-pop is-miss" aria-hidden="true">MISS</span>' : ""}
       </button>
     `;
   }).join("");
@@ -3379,19 +3575,25 @@ function renderTictactoe(message) {
   const game = message.game;
   const myMark = game.marks?.[state.you] || "X";
   const myTurn = game.turn === state.you && !game.resolving;
+  const order = game.order || { a: [], b: [] };
+  const nextExpire =
+    game.turn && (order[game.turn]?.length || 0) >= 3
+      ? order[game.turn][0]
+      : null;
   const cells = (game.board || Array(9).fill(null))
     .map((value, index) => {
       const isWin = Boolean(game.winningLine?.includes(index));
+      const isExpiring = index === nextExpire && value !== null;
       const mark = value ? game.marks[value] : "";
       const playable = myTurn && value === null && !game.winner;
       return `
         <button
           type="button"
-          class="tic-cell ${value ? `is-${value}` : ""} ${isWin ? "is-win" : ""} ${playable ? "is-playable" : ""}"
+          class="tic-cell ${value ? `is-${value}` : ""} ${isWin ? "is-win" : ""} ${isExpiring ? "is-expiring" : ""} ${playable ? "is-playable" : ""}"
           data-action="tic-pick"
           data-choice="${index}"
           ${playable ? "" : "disabled"}
-          aria-label="第 ${Math.floor(index / 3) + 1} 行第 ${(index % 3) + 1} 列${value ? `，已落 ${mark}` : "，空位"}"
+          aria-label="第 ${Math.floor(index / 3) + 1} 行第 ${(index % 3) + 1} 列${value ? `，已落 ${mark}` : "，空位"}${isExpiring ? "，下一手会消失" : ""}"
         >
           ${value ? `<span class="tic-mark">${escapeHTML(mark)}</span>` : `<span class="tic-hint">${index + 1}</span>`}
         </button>
@@ -3403,16 +3605,16 @@ function renderTictactoe(message) {
   if (game.winner) {
     title =
       game.winner === state.you ? "三子连线，你赢了！" : "对方先连成了三子";
-    sub = `第 ${game.subRound} 盘 · ${playerName(game.winner)} 获胜`;
-  } else if (game.draw) {
-    title = "平局！棋盘下满了";
-    sub = "马上交换先手再来一盘，最多重开两次";
+    sub = `${playerName(game.winner)} 用 ${game.marks?.[game.winner] || ""} 连成一线`;
   } else if (game.resolving) {
     title = "最后一步已经落定…";
     sub = "胜负马上揭晓";
   } else if (myTurn) {
     title = `轮到你了，你执 ${myMark}`;
-    sub = "按 1–9 或点击空格落子，先连成三子者胜";
+    sub =
+      nextExpire !== null
+        ? "按 1–9 或点击空格落子 · 虚线框里的旧棋子落下时会消失"
+        : "按 1–9 或点击空格落子，先连成三子者胜";
   } else {
     title = `等 ${playerName(game.turn)} 落子`;
     sub = `你执 ${myMark}，对方超时会由系统自动落子`;
@@ -3423,8 +3625,8 @@ function renderTictactoe(message) {
       <div class="playfield">
         <div class="tic-field">
           <div class="board-meta">
-            <span>第 ${game.subRound} 盘 · ${playerName(game.firstPlayer)} 先手</span>
-            <span>已平局 ${game.draws || 0} 次</span>
+            <span>${playerName(game.firstPlayer)} 先手 · 轮转制</span>
+            <span>每人最多同时保留 3 枚棋子</span>
           </div>
           <div class="tic-board ${game.resolving ? "is-finished" : ""}">
             ${cells}
@@ -4223,6 +4425,10 @@ function scheduleVoiceRetry() {
     }
     if (state.you === "a") {
       maybeStartVoiceOffer(true);
+    } else {
+      resetVoicePeer();
+      send({ type: "voice_leave" });
+      send({ type: "voice_ready" });
     }
   }, delay);
 }
@@ -4413,9 +4619,7 @@ async function handleVoiceSignal(payload) {
       }
     }
   } catch {
-    if (state.you === "a") {
-      scheduleVoiceRetry();
-    }
+    scheduleVoiceRetry();
   }
 }
 
@@ -4726,6 +4930,13 @@ function pickTic(rawChoice) {
   ) {
     return;
   }
+  const order = state.game.order || { a: [], b: [] };
+  state.game.order = order;
+  order[state.you] = order[state.you] || [];
+  if (order[state.you].length >= 3) {
+    state.game.board[order[state.you].shift()] = null;
+  }
+  order[state.you].push(choice);
   state.game.board[choice] = state.you;
   state.game.turn = opponentOf(state.you);
   state.game.lastMove = choice;
@@ -4843,6 +5054,9 @@ function handleAction(action, dataset = {}) {
 miniGame.addEventListener("click", (event) => {
   const target = event.target.closest("[data-action]");
   if (!target || target.disabled) return;
+  if (state.room?.status === "playing") {
+    sounds.click();
+  }
   handleAction(target.dataset.action, target.dataset);
 });
 
@@ -4850,6 +5064,10 @@ miniGame.addEventListener("pointerdown", (event) => {
   const target = event.target.closest('[data-action="game-input"]');
   if (!target || target.disabled || state.room?.status !== "playing") return;
   event.preventDefault();
+  if (state.game?.type === "silent") {
+    pickSilent();
+    return;
+  }
   sendGameInput();
 });
 
@@ -4873,6 +5091,9 @@ miniGame.addEventListener("keydown", (event) => {
   const target = event.target.closest("[data-action]");
   if (!target) return;
   event.preventDefault();
+  if (state.room?.status === "playing") {
+    sounds.click();
+  }
   handleAction(target.dataset.action, target.dataset);
 });
 
@@ -4937,6 +5158,14 @@ document.addEventListener("keydown", (event) => {
     state.game?.type === "mole" ||
     state.game?.type === "gomoku"
   ) {
+    return;
+  }
+  if (state.game?.type === "silent") {
+    const expectedSilentKey = state.you === "a" ? "a" : "l";
+    if (event.key.toLowerCase() === expectedSilentKey) {
+      event.preventDefault();
+      pickSilent();
+    }
     return;
   }
   const expectedKey = state.you === "a" ? "a" : "l";

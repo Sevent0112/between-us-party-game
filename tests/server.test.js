@@ -159,7 +159,7 @@ async function openPair(port) {
     (message) =>
       message.type === "room_state" && message.players?.b?.name === "访客",
   );
-  return { host, guest, code: created.code };
+  return { host, guest, code: created.code, joined };
 }
 
 async function readyUpBoth(host, guest, roundNumber) {
@@ -267,13 +267,99 @@ test("serves only whitelisted assets and survives malformed requests", async () 
       Array.isArray(server.urls) ? server.urls : [server.urls],
     );
     assert.ok(iceUrls.some((url) => url.startsWith("stun:")));
-    assert.ok(iceUrls.some((url) => url.startsWith("turn:")));
+    assert.ok(iceUrls.every((url) => !url.includes("openrelay")));
 
     const malformed = await request(port, "/%E0%A4%A");
     assert.equal(malformed.status, 400);
 
     const stillAlive = await request(port, "/");
     assert.equal(stillAlive.status, 200);
+  } finally {
+    await stopServer(child);
+  }
+});
+
+test("uses configured TURN servers from environment", async () => {
+  const { child, port } = await startServer({
+    TURN_URLS: "turn:turn.example.com:3478,turns:turn.example.com:5349",
+    TURN_USERNAME: "user",
+    TURN_CREDENTIAL: "secret",
+  });
+  try {
+    const iceConfig = await request(port, "/ice-config");
+    const iceBody = JSON.parse(iceConfig.body);
+    const turn = iceBody.iceServers.find((server) =>
+      [].concat(server.urls).some((url) => url.startsWith("turn")),
+    );
+    assert.ok(turn);
+    assert.deepEqual(turn.urls, [
+      "turn:turn.example.com:3478",
+      "turns:turn.example.com:5349",
+    ]);
+    assert.equal(turn.username, "user");
+    assert.equal(turn.credential, "secret");
+  } finally {
+    await stopServer(child);
+  }
+});
+
+test("restores voice signaling after a player reconnects", async () => {
+  const { child, port } = await startServer();
+  try {
+    const { host, guest, code, joined } = await openPair(port);
+    host.send({ type: "voice_ready" });
+    guest.send({ type: "voice_ready" });
+    await host.waitFor(
+      (message) =>
+        message.type === "voice_presence" &&
+        message.voice.a === true &&
+        message.voice.b === true,
+    );
+    await guest.waitFor(
+      (message) =>
+        message.type === "voice_presence" &&
+        message.voice.a === true &&
+        message.voice.b === true,
+    );
+
+    guest.close();
+    await host.waitFor(
+      (message) =>
+        message.type === "voice_presence" &&
+        message.voice.a === true &&
+        message.voice.b === false,
+    );
+
+    const guestAgain = connectClient(port, "guest-again");
+    await guestAgain.open;
+    guestAgain.send({
+      type: "reconnect",
+      code,
+      token: joined.sessionToken,
+    });
+    await guestAgain.waitFor((message) => message.type === "room_state");
+    await host.waitFor(
+      (message) =>
+        message.type === "voice_presence" &&
+        message.voice.a === true &&
+        message.voice.b === false,
+    );
+    guestAgain.send({ type: "voice_ready" });
+    await host.waitFor(
+      (message) =>
+        message.type === "voice_presence" &&
+        message.voice.a === true &&
+        message.voice.b === true,
+    );
+    host.send({
+      type: "voice_signal",
+      payload: { kind: "offer", description: { type: "offer", sdp: "v=0" } },
+    });
+    const signal = await guestAgain.waitFor(
+      (message) => message.type === "voice_signal",
+    );
+    assert.equal(signal.payload.kind, "offer");
+    guestAgain.close();
   } finally {
     await stopServer(child);
   }
@@ -1413,6 +1499,218 @@ test("the retired color mode is no longer selectable", async () => {
     assert.notEqual(round.mode.type, "color");
     assert.notEqual(round.mode.title, "情绪色卡");
     assert.ok(round.game.type);
+  } finally {
+    for (const client of clients) {
+      try {
+        client.close();
+      } catch {}
+    }
+    await stopServer(child);
+  }
+});
+
+test("silent ten hides the countdown and scores by closeness to 10 seconds", async () => {
+  const { child, port } = await startServer({ GAME_MODES: "silent" });
+  const clients = [];
+  try {
+    const { host, guest } = await openPair(port);
+    clients.push(host, guest);
+    const round = await startFirstRound(host, guest);
+    assert.equal(round.mode.type, "silent");
+    assert.equal(round.game.picked.a, false);
+    assert.equal(round.game.picked.b, false);
+
+    await new Promise((resolve) =>
+      setTimeout(resolve, Math.max(0, round.game.startAt - Date.now()) + 30),
+    );
+    host.send({ type: "game_input" });
+    const firstPick = await guest.waitFor(
+      (message) => message.type === "silent_picked",
+    );
+    assert.equal(firstPick.player, "a");
+    assert.deepEqual(firstPick.picked, { a: true, b: false });
+
+    guest.send({ type: "game_input" });
+    const result = await host.waitFor(
+      (message) => message.type === "silent_result",
+      5000,
+    );
+    assert.ok(result.picks.a >= 0);
+    assert.ok(result.picks.b >= 0);
+    assert.ok(result.winner === "a" || result.winner === "b");
+
+    const ended = await host.waitFor((message) => message.type === "game_end", 6000);
+    assert.equal(ended.winner, result.winner);
+    assert.match(ended.detail, /秒/);
+  } finally {
+    for (const client of clients) {
+      try {
+        client.close();
+      } catch {}
+    }
+    await stopServer(child);
+  }
+});
+
+test("memory progress broadcasts the click sequence and resets it on mistakes", async () => {
+  const { child, port } = await startServer({ GAME_MODES: "memory" });
+  const clients = [];
+  try {
+    const { host, guest } = await openPair(port);
+    clients.push(host, guest);
+    await startFirstRound(host, guest);
+
+    const sequence = [];
+    let inputOpen = null;
+    while (!inputOpen) {
+      const event = await host.waitFor(
+        (message) => message.type === "memory_flash" || message.type === "memory_input",
+        8000,
+      );
+      if (event.type === "memory_flash" && event.on) {
+        sequence.push(event.symbol);
+      } else if (event.type === "memory_input") {
+        inputOpen = event;
+      }
+    }
+    host.send({ type: "game_input", choice: sequence[0] });
+    const progress = await host.waitFor(
+      (message) => message.type === "memory_progress",
+    );
+    assert.deepEqual(progress.clicks, { a: [sequence[0]], b: [] });
+
+    const wrong = [0, 1, 2, 3].find(
+      (symbol) => symbol !== sequence[0] && symbol !== sequence[1],
+    );
+    await new Promise((resolve) => setTimeout(resolve, 140));
+    host.send({ type: "game_input", choice: wrong });
+    const mistake = await host.waitFor(
+      (message) => message.type === "memory_wrong",
+    );
+    assert.deepEqual(mistake.clicks, { a: [], b: [] });
+  } finally {
+    for (const client of clients) {
+      try {
+        client.close();
+      } catch {}
+    }
+    await stopServer(child);
+  }
+});
+
+test("whack-a-mole reports a miss to the player who clicked an empty hole", async () => {
+  const { child, port } = await startServer({ GAME_MODES: "mole" });
+  const clients = [];
+  try {
+    const { host, guest } = await openPair(port);
+    clients.push(host, guest);
+    await startFirstRound(host, guest);
+    await host.waitFor((message) => message.type === "mole_live", 5000);
+    const spawn = await host.waitFor(
+      (message) => message.type === "mole_spawn",
+      3000,
+    );
+    const emptyHole = (spawn.hole + 1) % 9;
+    host.send({ type: "game_input", choice: emptyHole });
+    const miss = await host.waitFor(
+      (message) => message.type === "mole_miss",
+      2000,
+    );
+    assert.equal(miss.hole, emptyHole);
+    assert.equal(
+      guest.inbox.some((message) => message.type === "mole_miss"),
+      false,
+    );
+  } finally {
+    for (const client of clients) {
+      try {
+        client.close();
+      } catch {}
+    }
+    await stopServer(child);
+  }
+});
+
+test("tic-tac-toe rotates out a player's oldest stone instead of ending in a draw", async () => {
+  const { child, port } = await startServer({ GAME_MODES: "tictactoe" });
+  const clients = [];
+  try {
+    const { host, guest } = await openPair(port);
+    clients.push(host, guest);
+    const bySlot = { a: host, b: guest };
+    const round = await startFirstRound(host, guest);
+    const first = round.game.firstPlayer;
+    const second = first === "a" ? "b" : "a";
+
+    const sequence = [
+      [first, 0],
+      [second, 3],
+      [first, 1],
+      [second, 4],
+      [first, 8],
+      [second, 6],
+    ];
+    let state = null;
+    for (const [slot, cell] of sequence) {
+      bySlot[slot].send({ type: "game_input", choice: cell });
+      state = await host.waitFor(
+        (message) => message.type === "tic_state" && message.lastMove === cell,
+      );
+    }
+    // Each player now holds 3 stones; the first player's next move removes cell 0.
+    bySlot[first].send({ type: "game_input", choice: 2 });
+    state = await host.waitFor(
+      (message) => message.type === "tic_state" && message.lastMove === 2,
+    );
+    assert.equal(state.expired, 0);
+    assert.equal(state.board[0], null);
+    assert.equal(state.board[2], first);
+    assert.deepEqual(state.order[first], [1, 8, 2]);
+    assert.equal(Object.hasOwn(state, "draw"), false);
+  } finally {
+    for (const client of clients) {
+      try {
+        client.close();
+      } catch {}
+    }
+    await stopServer(child);
+  }
+});
+
+test("blackjack hides a bust from the opponent until showdown", async () => {
+  const { child, port } = await startServer({ GAME_MODES: "blackjack" });
+  const clients = [];
+  try {
+    const { host, guest } = await openPair(port);
+    clients.push(host, guest);
+    await startFirstRound(host, guest);
+    const hostDeal = await host.waitFor(
+      (message) => message.type === "blackjack_state" && message.action === "deal",
+    );
+    assert.equal(hostDeal.opponentBust, false);
+
+    // Hit until bust or five cards; the opponent must never see a bust.
+    let hostState = hostDeal;
+    for (let i = 0; i < 5 && hostState.total <= 21; i += 1) {
+      host.send({ type: "game_input", action: "hit" });
+      hostState = await host.waitFor(
+        (message) =>
+          message.type === "blackjack_state" &&
+          message.action === "hit" &&
+          message.player === "a",
+        3000,
+      );
+      const guestView = await guest.waitFor(
+        (message) =>
+          message.type === "blackjack_state" && message.action === "hit",
+        3000,
+      );
+      assert.equal(guestView.opponentBust, false);
+      assert.equal(guestView.opponentCards, null);
+    }
+    if (hostState.bust) {
+      assert.equal(hostState.bust, true);
+    }
   } finally {
     for (const client of clients) {
       try {

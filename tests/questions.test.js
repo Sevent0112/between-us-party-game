@@ -10,9 +10,9 @@ const {
   pickQuestion,
 } = require("../questions");
 
-test("question bank contains 80 regular and 20 unique sharp questions", () => {
-  assert.equal(QUESTIONS.length, 80);
-  assert.equal(SHARP_QUESTIONS.length, 20);
+test("question bank contains 100 regular and 30 unique sharp questions", () => {
+  assert.equal(QUESTIONS.length, 100);
+  assert.equal(SHARP_QUESTIONS.length, 30);
   assert.equal(SHARP_CHANCE_PERCENT, 25);
   assert.equal(SHARP_COOLDOWN, 2);
 
@@ -29,6 +29,18 @@ test("question bank contains 80 regular and 20 unique sharp questions", () => {
   assert.match(joined, /上一段感情/);
   assert.match(joined, /最让你头疼/);
   assert.match(joined, /最可能的原因/);
+  assert.match(joined, /几段恋爱/);
+
+  const regularJoined = regularTexts.join("\n");
+  assert.match(regularJoined, /最吸引你的一个特点/);
+  assert.match(regularJoined, /哪个五官最好看/);
+});
+
+test("questions avoid parents and offline-only scenarios", () => {
+  const allTexts = [...QUESTIONS, ...SHARP_QUESTIONS].map((q) => q.text);
+  const joined = allTexts.join("\n");
+  assert.doesNotMatch(joined, /父母|爸妈|父亲|母亲|家人/);
+  assert.doesNotMatch(joined, /拥抱|看着对方|当面|亲手|牵手|接吻/);
 });
 
 test("sharp questions stay rare and always keep a two-question cooldown", () => {

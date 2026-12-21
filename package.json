@@ -6,7 +6,7 @@
   "description": "双人随机竞赛与真心话惩罚循环小游戏",
   "scripts": {
     "start": "node server.js",
-    "check": "node --check app.js && node --check server.js",
+    "check": "node --check app.js && node --check server.js && node -e \"const fs=require('fs'),cp=require('child_process');for(const f of fs.readdirSync('games'))cp.execFileSync(process.execPath,['--check','games/'+f])\"",
     "test": "node --test tests/questions.test.js tests/server.test.js",
     "smoke": "node tests/multiplayer-smoke.js"
   },
