@@ -33,7 +33,7 @@ test("question bank contains 100 regular and 30 unique sharp questions", () => {
 
   const regularJoined = regularTexts.join("\n");
   assert.match(regularJoined, /最吸引你的一个特点/);
-  assert.match(regularJoined, /哪个五官最好看/);
+  assert.match(regularJoined, /普通周末/);
 });
 
 test("questions avoid parents and offline-only scenarios", () => {
