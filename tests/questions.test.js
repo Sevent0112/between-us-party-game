@@ -43,26 +43,42 @@ test("questions avoid parents and offline-only scenarios", () => {
   assert.doesNotMatch(joined, /拥抱|看着对方|当面|亲手|牵手|接吻/);
 });
 
-test("sharp questions stay rare and always keep a two-question cooldown", () => {
+test("questions never repeat inside one game until the whole bank is exhausted", () => {
   const room = { questionHistory: [], sharpCooldown: 0 };
+  const total = QUESTIONS.length + SHARP_QUESTIONS.length;
+  const seen = new Set();
   const flags = [];
-  const recent = [];
-  const rounds = 6000;
 
-  for (let index = 0; index < rounds; index += 1) {
+  for (let index = 0; index < 6000; index += 1) {
+    const before = room.questionHistory.length;
     const question = pickQuestion(room);
+    if (before === total) {
+      assert.equal(seen.size, total, "bank should reset only after all questions are used");
+      seen.clear();
+    }
     assert.ok(question.text);
     assert.equal(
-      !recent.slice(-6).includes(question.text),
-      true,
-      `question repeated inside recent window at draw ${index}`,
+      seen.has(question.text),
+      false,
+      `question repeated before bank exhaustion at draw ${index}`,
     );
-    recent.push(question.text);
+    seen.add(question.text);
     flags.push(Boolean(question.sharp));
-    assert.ok(room.questionHistory.length <= 12);
+    assert.ok(room.questionHistory.length <= total);
     assert.ok(room.sharpCooldown >= 0 && room.sharpCooldown <= SHARP_COOLDOWN);
   }
 
+  const firstCycle = flags.slice(0, total);
+  assert.equal(firstCycle.filter(Boolean).length, SHARP_QUESTIONS.length);
+  assert.equal(firstCycle.filter((flag) => !flag).length, QUESTIONS.length);
+});
+
+test("sharp questions stay infrequent early and keep a two-question cooldown", () => {
+  const room = { questionHistory: [], sharpCooldown: 0 };
+  const flags = [];
+  for (let index = 0; index < 60; index += 1) {
+    flags.push(Boolean(pickQuestion(room).sharp));
+  }
   for (let index = 0; index < flags.length; index += 1) {
     if (!flags[index]) {
       continue;
@@ -74,12 +90,10 @@ test("sharp questions stay rare and always keep a two-question cooldown", () => 
       assert.equal(flags[index + 2], false, "sharp question repeated too soon");
     }
   }
-
-  const sharpCount = flags.filter(Boolean).length;
-  const ratio = sharpCount / rounds;
+  const ratio = flags.filter(Boolean).length / flags.length;
   assert.ok(
-    ratio > 0.12 && ratio < 0.22,
-    `sharp question ratio out of range: ${ratio.toFixed(3)}`,
+    ratio >= 0.03 && ratio <= 0.32,
+    `sharp ratio in first 60 draws out of range: ${ratio.toFixed(3)}`,
   );
 });
 

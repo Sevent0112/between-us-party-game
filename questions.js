@@ -262,8 +262,6 @@ const SHARP_QUESTIONS = [
 
 const SHARP_CHANCE_PERCENT = 25;
 const SHARP_COOLDOWN = 2;
-const RECENT_EXCLUSION = 6;
-const HISTORY_LIMIT = 12;
 
 function randomItem(items) {
   return items[crypto.randomInt(items.length)];
@@ -277,23 +275,39 @@ function pickQuestion(room) {
     room.sharpCooldown = 0;
   }
   const history = room.questionHistory;
-  const excluded = new Set(
-    history.slice(-Math.min(history.length, RECENT_EXCLUSION)),
+  const totalQuestions = QUESTIONS.length + SHARP_QUESTIONS.length;
+
+  // 新的一整局（题库全部用完后）才允许重新从头上抽取。
+  if (history.length >= totalQuestions) {
+    history.length = 0;
+    room.sharpCooldown = 0;
+  }
+
+  const used = new Set(history);
+  const regularPool = QUESTIONS.filter(
+    (question) => !used.has(question.text),
   );
-  const canUseSharp =
-    room.sharpCooldown <= 0 && SHARP_QUESTIONS.length > 0;
-  const wantsSharp =
-    canUseSharp && crypto.randomInt(100) < SHARP_CHANCE_PERCENT;
-  const pool = wantsSharp ? SHARP_QUESTIONS : QUESTIONS;
-  let choices = pool.filter((question) => !excluded.has(question.text));
-  if (!choices.length) {
-    choices = pool;
+  const sharpPool = SHARP_QUESTIONS.filter(
+    (question) => !used.has(question.text),
+  );
+  const canUseSharp = room.sharpCooldown <= 0 && sharpPool.length > 0;
+  let pool;
+  if (canUseSharp && crypto.randomInt(100) < SHARP_CHANCE_PERCENT) {
+    pool = sharpPool;
+  } else if (regularPool.length > 0) {
+    pool = regularPool;
+  } else if (sharpPool.length > 0) {
+    // 常规题已经出完，优先用剩余的尖锐题，仍然避免重复。
+    pool = sharpPool;
+  } else {
+    // 理论上不会到这里，保底避免返回空值。
+    history.length = 0;
+    room.sharpCooldown = 0;
+    pool = [...QUESTIONS, ...SHARP_QUESTIONS];
   }
-  const question = randomItem(choices);
+
+  const question = randomItem(pool);
   history.push(question.text);
-  if (history.length > HISTORY_LIMIT) {
-    history.shift();
-  }
   if (question.sharp) {
     room.sharpCooldown = SHARP_COOLDOWN;
   } else {
